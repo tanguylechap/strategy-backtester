@@ -10,6 +10,7 @@ from ..analytics.engine import AnalyticsEngine
 from ..alpha.ranking_generator import RankingAlphaGenerator
 from .. import config
 from ..config.constants import TRADING_DAYS
+from ..execution.costs import CostModel
 from .config import BacktestConfig
 from .result import BacktestResult
 from ._shared import (
@@ -253,7 +254,8 @@ class BacktestRunner:
             # charged at t is the position change weights[t-1]-weights[t-2].
             weight_changes = weights.shift(1).diff().abs().sum(axis=1).fillna(0)
             weight_changes = weight_changes.reindex(gross_returns.index, fill_value=0)
-            net_returns = gross_returns - weight_changes * cost_pct
+            net_returns = CostModel.from_cost_pct(cost_pct).net_returns(
+                gross_returns, weight_changes)
             net_returns = net_returns.dropna()
 
             # Deduct leverage cost on excess gross exposure (> 100%)

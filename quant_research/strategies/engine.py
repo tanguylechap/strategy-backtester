@@ -6,6 +6,7 @@ from typing import Dict, Any
 from .. import config
 from ..data.manager import DataManager
 from ..config.constants import TRADING_DAYS
+from ..execution.costs import CostModel
 
 # scipy availability – use local variable, config flag is read-only
 try:
@@ -137,42 +138,22 @@ class StrategyEngine:
     @staticmethod
     def _net_return(entry_price: float, exit_price: float, position: int,
                     cost_pct: float) -> float:
-        if position > 0:
-            return (exit_price * (1 - cost_pct)) / (entry_price * (1 + cost_pct)) - 1
-        else:
-            return (entry_price * (1 - cost_pct)) / (exit_price * (1 + cost_pct)) - 1
+        return CostModel.round_trip_return(entry_price, exit_price, position, cost_pct)
+
+    @staticmethod
+    def _cost_model(params: dict) -> CostModel:
+        return CostModel.from_cost_pct(
+            params.get('cost_pct', 0.001),
+            impact_coef=params.get('market_impact_coef', 0.1),
+            max_adv_fraction=params.get('max_adv_fraction', 0.1),
+        )
 
     @staticmethod
     def _compute_trade_cost(data, date, trade_value, params):
-        cost_pct = params.get('cost_pct', 0.001)
-        if params.get('use_market_impact', False) and 'ADV_dollar' in data.columns:
-            if date not in data.index:
-                return cost_pct
-            adv_252 = data.loc[date, 'ADV_dollar']
-            adv_21 = np.nan
-            if 'Dollar_Volume' in data.columns:
-                try:
-                    loc = data.index.get_loc(date)
-                    if isinstance(loc, int):
-                        start_idx = max(0, loc - 20)
-                        adv_21 = data['Dollar_Volume'].iloc[start_idx:loc+1].mean()
-                    else:
-                        adv_21 = data['Dollar_Volume'].rolling(21, min_periods=5).mean().loc[date]
-                except Exception as e:
-                    logger.debug("Failed to compute rolling ADV for %s: %s", date, e)
-            adv = np.nanmin([adv_252, adv_21]) if pd.notna(adv_21) else adv_252
-            if pd.notna(adv) and adv > 0:
-                coef = params.get('market_impact_coef', 0.1)
-                participation = min(trade_value / adv, 0.20)
-                impact = coef * np.sqrt(participation)
-                impact = min(impact, 0.05)
-                max_frac = params.get('max_adv_fraction', 0.1)
-                if trade_value / adv > max_frac:
-                    logger.warning("Trade on %s exceeds %.1f%% of ADV (%.2f%%). Impact may be underestimated.",
-                                  date.date(), max_frac * 100, trade_value / adv * 100)
-                return max(impact, cost_pct)
-            return cost_pct
-        return cost_pct
+        return StrategyEngine._cost_model(params).trade_cost_rate(
+            data, date, trade_value,
+            use_market_impact=params.get('use_market_impact', False),
+        )
 
     @staticmethod
     def _apply_trade_costs(gross_returns: pd.Series, trades: pd.DataFrame,
@@ -247,10 +228,8 @@ class StrategyEngine:
 
             elif position != 0 and (signal == 0 or position * signal < 0):
                 exit_cost = StrategyEngine._compute_trade_cost(data, date, equity, params)
-                if position > 0:
-                    net_ret = (close_price * (1 - exit_cost)) / (entry_price * (1 + entry_cost)) - 1
-                else:
-                    net_ret = (entry_price * (1 - entry_cost)) / (close_price * (1 + exit_cost)) - 1
+                net_ret = CostModel.round_trip_return(
+                    entry_price, close_price, position, entry_cost, exit_cost)
                 equity *= (1 + net_ret)
 
                 trades.append({
@@ -644,8 +623,8 @@ class CompositeAlphaStrategy(BaseStrategy):
         # is Signal[t-1] - Signal[t-2]; Signal.diff() would charge it a day
         # early.
         position_changes = data['Signal'].shift(1).diff().fillna(0).abs()
-        cost_impact = position_changes * cost_pct
-        net_returns  = gross_returns - cost_impact
+        net_returns  = CostModel.from_cost_pct(cost_pct).net_returns(
+            gross_returns, position_changes)
         equity_curve = capital * (1 + net_returns).cumprod()
 
         return {
@@ -908,8 +887,8 @@ class LongShortPortfolioStrategy(BaseStrategy):
 
         weight_changes = weights.shift(1).diff().abs().sum(axis=1).fillna(0)
         weight_changes = weight_changes.reindex(gross_returns.index, fill_value=0)
-        cost_impact    = weight_changes * cost_pct
-        net_returns    = gross_returns - cost_impact
+        net_returns    = CostModel.from_cost_pct(cost_pct).net_returns(
+            gross_returns, weight_changes)
         raw_returns    = net_returns.copy()
         equity_curve   = capital * (1 + net_returns).cumprod()
 
@@ -970,8 +949,8 @@ class MLAlphaStrategy(BaseStrategy):
         gross_returns = (data['Signal'].shift(1) * data['Returns']).fillna(0)
 
         position_changes = data['Signal'].shift(1).diff().fillna(0).abs()
-        cost_impact = position_changes * cost_pct
-        net_returns = gross_returns - cost_impact
+        net_returns = CostModel.from_cost_pct(cost_pct).net_returns(
+            gross_returns, position_changes)
         equity_curve = capital * (1 + net_returns).cumprod()
 
         trades = pd.DataFrame()

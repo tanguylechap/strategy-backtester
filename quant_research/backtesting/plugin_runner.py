@@ -9,6 +9,7 @@ from ..analytics.engine import AnalyticsEngine
 from ..strategies.engine import StrategyEngine
 from ..strategies.registry import StrategyType
 from .. import config
+from ..execution.costs import CostModel
 from ._shared import (
     extract_benchmark_returns,
     aggregate_regimes,
@@ -396,8 +397,8 @@ class PluginBacktestRunner:
         price_col = "Adj Close" if "Adj Close" in df.columns else "Close"
         ret = df[price_col].pct_change().fillna(0)
         gross_ret = pos * ret
-        trade_cost = pos.diff().abs() * cost_pct
-        net_ret = gross_ret - trade_cost
+        net_ret = CostModel.from_cost_pct(cost_pct).net_returns(
+            gross_ret, pos.diff().abs())
         eq = capital * (1 + net_ret).cumprod()
 
         metrics = AnalyticsEngine.calculate_metrics(

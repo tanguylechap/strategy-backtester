@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 from typing import Dict, Any, List, Optional
 from ..engine import BaseStrategy
+from ...execution.costs import CostModel
 
 logger = logging.getLogger(__name__)
 
@@ -117,8 +118,8 @@ class EventDrivenPMStrategy(BaseStrategy):
         returns = prob.pct_change().fillna(0)
         gross_returns = (signal.shift(1) * returns).fillna(0)
         position_changes = signal.diff().fillna(0).abs()
-        cost_impact = position_changes * cost_pct
-        net_returns = gross_returns - cost_impact
+        net_returns = CostModel.from_cost_pct(cost_pct).net_returns(
+            gross_returns, position_changes)
         equity_curve = capital * (1 + net_returns).cumprod()
 
         return {
