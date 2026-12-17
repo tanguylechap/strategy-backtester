@@ -11,6 +11,7 @@ from ..strategies.multi_strategy.risk_overlay import RiskOverlay
 from ..strategies.multi_strategy.rebalancer import Rebalancer, RebalanceSignal
 from ..risk.fund_risk import FundRiskManager, FundRisk
 from ..risk.limits import LimitConfig, load_limits
+from ..risk.policy import RiskPolicy
 from .portfolio_constructor import ConstructionInput, PortfolioConstructor
 
 logger = logging.getLogger(__name__)
@@ -62,9 +63,10 @@ class MultiStrategyFund:
         else:
             self._limits = load_limits(
                 {'fund': fund_limits_overrides} if fund_limits_overrides else None)
-        self._fund_risk_manager = FundRiskManager(limits=self._limits.fund)
+        self._policy = RiskPolicy(self._limits)
+        self._fund_risk_manager = FundRiskManager(policy=self._policy)
         self._constructor = PortfolioConstructor(
-            limits=self._limits,
+            policy=self._policy,
             allocator=self._allocator,
             overlay=self._risk_overlay,
             rebalancer=self._rebalancer)

@@ -4,6 +4,7 @@ import pandas as pd
 from typing import Dict, List, Optional
 from dataclasses import dataclass
 from .limits import FundLimits
+from .policy import RiskPolicy
 from ..config.constants import TRADING_DAYS
 
 
@@ -41,8 +42,11 @@ class FundRiskManager:
         Fund-level risk limits.
     """
 
-    def __init__(self, limits: Optional[FundLimits] = None):
-        self.limits = limits or FundLimits()
+    def __init__(self, limits: Optional[FundLimits] = None,
+                 policy: Optional[RiskPolicy] = None):
+        self.policy = RiskPolicy.from_any(
+            policy if policy is not None else limits)
+        self.limits = self.policy.limits.fund
 
     def check(self, book_returns: Dict[str, pd.Series],
               book_weights: Dict[str, float],
@@ -83,12 +87,13 @@ class FundRiskManager:
         weights_series = pd.Series(book_weights)
         aligned_weights = weights_series.reindex(returns_df.columns, fill_value=0)
 
-        long_exposure = aligned_weights.clip(lower=0).sum()
-        short_exposure = -aligned_weights.clip(upper=0).sum()
-        gross_exposure = long_exposure + short_exposure
-        total_exposure = gross_exposure
-        net_exposure = aligned_weights.sum()
-        leverage = gross_exposure
+        exposure = self.policy.exposure_breakdown(aligned_weights)
+        long_exposure = exposure.long_exposure
+        short_exposure = exposure.short_exposure
+        gross_exposure = exposure.gross_exposure
+        total_exposure = exposure.total_exposure
+        net_exposure = exposure.net_exposure
+        leverage = exposure.leverage
 
         effective_limit = self.limits.max_leverage
 
@@ -112,10 +117,7 @@ class FundRiskManager:
 
         portfolio_returns = (returns_df * aligned_weights).sum(axis=1)
 
-        cumulative = (1 + portfolio_returns).cumprod()
-        peak = cumulative.expanding().max()
-        drawdown = (cumulative - peak) / peak
-        max_dd = drawdown.min()
+        max_dd = self.policy.max_drawdown(portfolio_returns)
 
         if max_dd < self.limits.max_drawdown:
             breaches.append(FundRiskBreach(
@@ -126,7 +128,7 @@ class FundRiskManager:
                 message=f"Fund drawdown {max_dd:.4f} exceeds limit {self.limits.max_drawdown}"
             ))
 
-        vol = portfolio_returns.std() * np.sqrt(TRADING_DAYS)
+        vol = self.policy.annualized_volatility(portfolio_returns, TRADING_DAYS)
         if vol > self.limits.max_volatility:
             breaches.append(FundRiskBreach(
                 metric='volatility',
@@ -136,7 +138,8 @@ class FundRiskManager:
                 message=f"Fund volatility {vol:.4f} exceeds limit {self.limits.max_volatility}"
             ))
 
-        var_95 = np.percentile(portfolio_returns, 5) if len(portfolio_returns) >= 20 else 0
+        var_value = self.policy.historical_var(portfolio_returns, min_obs=20)
+        var_95 = var_value if var_value is not None else 0
         if var_95 < self.limits.max_var_95:
             breaches.append(FundRiskBreach(
                 metric='var_95',
@@ -146,21 +149,16 @@ class FundRiskManager:
                 message=f"Fund VaR95 {var_95:.4f} exceeds limit {self.limits.max_var_95}"
             ))
 
-        if benchmark_returns is not None:
-            common = portfolio_returns.index.intersection(benchmark_returns.index)
-            # Zero-filling the shorter series would inject phantom returns;
-            # require a meaningful overlap before computing correlation.
-            if len(common) >= 10:
-                corr = portfolio_returns.loc[common].corr(
-                    benchmark_returns.loc[common])
-                if abs(corr) > self.limits.max_correlation_with_benchmark:
-                    breaches.append(FundRiskBreach(
-                        metric='correlation_with_benchmark',
-                        value=corr,
-                        limit=self.limits.max_correlation_with_benchmark,
-                        severity='warning',
-                        message=f"Fund correlation with benchmark {corr:.4f} exceeds limit"
-                    ))
+        corr = self.policy.benchmark_correlation(
+            portfolio_returns, benchmark_returns, min_overlap=10)
+        if corr is not None and abs(corr) > self.limits.max_correlation_with_benchmark:
+            breaches.append(FundRiskBreach(
+                metric='correlation_with_benchmark',
+                value=corr,
+                limit=self.limits.max_correlation_with_benchmark,
+                severity='warning',
+                message=f"Fund correlation with benchmark {corr:.4f} exceeds limit"
+            ))
 
         return FundRisk(
             total_exposure=total_exposure,

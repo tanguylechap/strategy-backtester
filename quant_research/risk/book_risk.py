@@ -5,6 +5,7 @@ import pandas as pd
 from typing import Dict, List, Optional
 from dataclasses import dataclass
 from .limits import BookLimits
+from .policy import RiskPolicy
 from .strategy_risk import StrategyRiskBreach
 from ..config.constants import TRADING_DAYS
 
@@ -44,8 +45,11 @@ class BookRiskAggregator:
         Risk limits for books.
     """
 
-    def __init__(self, limits: Optional[BookLimits] = None):
-        self.limits = limits or BookLimits()
+    def __init__(self, limits: Optional[BookLimits] = None,
+                 policy: Optional[RiskPolicy] = None):
+        self.policy = RiskPolicy.from_any(
+            policy if policy is not None else limits)
+        self.limits = self.policy.limits.book
 
     def aggregate(self, book_name: str,
                   strategy_returns: Dict[str, pd.Series],
@@ -82,8 +86,9 @@ class BookRiskAggregator:
         aligned_weights = weights_series.reindex(returns_df.columns, fill_value=0)
         portfolio_returns = (returns_df * aligned_weights).sum(axis=1)
 
-        total_exposure = abs(aligned_weights).sum()
-        net_exposure = aligned_weights.sum()
+        exposure = self.policy.exposure_breakdown(aligned_weights)
+        total_exposure = exposure.gross_exposure
+        net_exposure = exposure.net_exposure
 
         if total_exposure > self.limits.max_leverage:
             breaches.append(BookRiskBreach(
@@ -95,10 +100,7 @@ class BookRiskAggregator:
                 message=f"Book {book_name} total exposure {total_exposure:.4f} exceeds leverage limit {self.limits.max_leverage}"
             ))
 
-        cumulative = (1 + portfolio_returns).cumprod()
-        peak = cumulative.expanding().max()
-        drawdown = (cumulative - peak) / peak
-        max_dd = drawdown.min()
+        max_dd = self.policy.max_drawdown(portfolio_returns)
 
         if max_dd < self.limits.max_drawdown:
             breaches.append(BookRiskBreach(
@@ -110,7 +112,7 @@ class BookRiskAggregator:
                 message=f"Book {book_name} drawdown {max_dd:.4f} exceeds limit"
             ))
 
-        vol = portfolio_returns.std() * np.sqrt(TRADING_DAYS)
+        vol = self.policy.annualized_volatility(portfolio_returns, TRADING_DAYS)
         if vol > self.limits.max_volatility:
             breaches.append(BookRiskBreach(
                 book_name=book_name,
@@ -121,7 +123,7 @@ class BookRiskAggregator:
                 message=f"Book {book_name} volatility {vol:.4f} exceeds limit"
             ))
 
-        concentration = (aligned_weights.abs() / total_exposure).to_dict() if total_exposure > 0 else {}
+        concentration = self.policy.concentration(aligned_weights, total_exposure)
         for name, conc in concentration.items():
             if conc > self.limits.max_concentration:
                 breaches.append(BookRiskBreach(
@@ -133,8 +135,9 @@ class BookRiskAggregator:
                     message=f"Book {book_name} strategy {name} concentration {conc:.4f} exceeds {self.limits.max_concentration}"
                 ))
 
-        var_95 = np.percentile(portfolio_returns, 5) if len(portfolio_returns) >= 20 else 0
-        if len(portfolio_returns) >= 20 and var_95 < self.limits.max_var_95:
+        var_value = self.policy.historical_var(portfolio_returns, min_obs=20)
+        var_95 = var_value if var_value is not None else 0
+        if var_value is not None and var_value < self.limits.max_var_95:
             breaches.append(BookRiskBreach(
                 book_name=book_name,
                 metric='var_95',

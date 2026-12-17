@@ -5,7 +5,8 @@ from typing import Dict, Any, Optional, List
 from dataclasses import dataclass, field
 from ..strategies.engine import BaseStrategy
 from ..risk.strategy_risk import StrategyRiskMonitor, StrategyRiskBreach
-from ..risk.book_risk import BookRisk
+from ..risk.book_risk import BookRisk, BookRiskAggregator
+from ..risk.policy import RiskPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -42,11 +43,14 @@ class StrategyBook:
         Asset class for the book (equity, prediction_market, etc.).
     """
 
-    def __init__(self, name: str, asset_class: str = 'equity'):
+    def __init__(self, name: str, asset_class: str = 'equity',
+                 policy: Optional[RiskPolicy] = None):
         self.name = name
         self.asset_class = asset_class
         self._strategies: Dict[str, StrategyAllocation] = {}
-        self._risk_monitor = StrategyRiskMonitor()
+        self._policy = RiskPolicy.from_any(policy)
+        self._risk_monitor = StrategyRiskMonitor(policy=self._policy)
+        self._book_risk_aggregator = BookRiskAggregator(policy=self._policy)
 
     def add_strategy(self, name: str, strategy_class: type,
                      params: Optional[Dict[str, Any]] = None,
@@ -120,12 +124,11 @@ class StrategyBook:
         book_returns = self._aggregate_returns(strategy_results)
         book_equity = capital * (1 + book_returns).cumprod()
 
-        from ..risk.book_risk import BookRiskAggregator
-        aggregator = BookRiskAggregator()
         strategy_returns = {k: v['returns'] for k, v in strategy_results.items() if 'returns' in v}
         strategy_weights = {k: self._strategies[k].weight for k in strategy_results if k in self._strategies}
 
-        book_risk = aggregator.aggregate(self.name, strategy_returns, strategy_weights)
+        book_risk = self._book_risk_aggregator.aggregate(
+            self.name, strategy_returns, strategy_weights)
 
         return BookResult(
             book_name=self.name,

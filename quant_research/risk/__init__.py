@@ -17,6 +17,7 @@ from .portfolio import (
     PortfolioRiskModel,
     RiskBudget,
 )
+from .policy import RiskPolicy, ExposureBreakdown
 
 __all__ = [
     'RiskGate',
@@ -33,4 +34,6 @@ __all__ = [
     'PreTradeResult',
     'PortfolioRiskModel',
     'RiskBudget',
+    'RiskPolicy',
+    'ExposureBreakdown',
 ]

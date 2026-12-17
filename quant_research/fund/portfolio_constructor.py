@@ -35,6 +35,7 @@ import pandas as pd
 from ..config.constants import TRADING_DAYS
 from ..risk.gates import PreTradeDecision, PreTradeResult, RiskGatePipeline
 from ..risk.limits import LimitConfig
+from ..risk.policy import RiskPolicy
 from ..risk.portfolio import PortfolioRiskModel, RiskBudget
 from ..strategies.multi_strategy.allocator import (
     AllocationResult, CapitalAllocator,
@@ -90,6 +91,7 @@ class PortfolioConstructor:
     """
 
     def __init__(self, limits: Optional[LimitConfig] = None,
+                 policy: Optional[RiskPolicy] = None,
                  allocator: Optional[CapitalAllocator] = None,
                  overlay: Optional[RiskOverlay] = None,
                  rebalancer: Optional[Rebalancer] = None,
@@ -97,13 +99,14 @@ class PortfolioConstructor:
                  pipeline: Optional[RiskGatePipeline] = None,
                  kelly_lookback: int = 63,
                  kelly_max_weight: float = 0.4):
-        self.limits = limits or LimitConfig()
+        self.policy = RiskPolicy.from_any(
+            policy if policy is not None else limits)
+        self.limits = self.policy.limits
         self.allocator = allocator or CapitalAllocator()
         self.overlay = overlay or RiskOverlay()
         self.rebalancer = rebalancer or Rebalancer()
         self.risk_model = risk_model or PortfolioRiskModel({})
-        self.pipeline = pipeline or RiskGatePipeline.from_limits(
-            self.limits, level="fund")
+        self.pipeline = pipeline or self.policy.pipeline(level="fund")
         self.kelly_lookback = kelly_lookback
         self.kelly_max_weight = kelly_max_weight
 

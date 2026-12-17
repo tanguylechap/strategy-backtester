@@ -5,6 +5,7 @@ import pandas as pd
 from typing import Dict, Any, Optional
 from dataclasses import dataclass
 from .limits import StrategyLimits
+from .policy import RiskPolicy
 from ..config.constants import TRADING_DAYS
 
 logger = logging.getLogger(__name__)
@@ -30,8 +31,11 @@ class StrategyRiskMonitor:
         Risk limits for strategies.
     """
 
-    def __init__(self, limits: Optional[StrategyLimits] = None):
-        self.limits = limits or StrategyLimits()
+    def __init__(self, limits: Optional[StrategyLimits] = None,
+                 policy: Optional[RiskPolicy] = None):
+        self.policy = RiskPolicy.from_any(
+            policy if policy is not None else limits)
+        self.limits = self.policy.limits.strategy
 
     def check(self, strategy_name: str,
               returns: pd.Series, **kwargs) -> list:
@@ -54,9 +58,7 @@ class StrategyRiskMonitor:
         if len(returns) == 0:
             return breaches
 
-        cumulative = (1 + returns).cumprod()
-        peak = cumulative.expanding().max()
-        drawdown = (cumulative - peak) / peak
+        drawdown = self.policy.drawdown_series(returns)
         max_dd = drawdown.min()
 
         if max_dd < self.limits.max_drawdown:
@@ -69,7 +71,7 @@ class StrategyRiskMonitor:
                 message=f"Strategy {strategy_name} drawdown {max_dd:.4f} exceeds limit {self.limits.max_drawdown}"
             ))
 
-        vol = returns.std() * np.sqrt(TRADING_DAYS)
+        vol = self.policy.annualized_volatility(returns, TRADING_DAYS)
         if vol > self.limits.max_volatility:
             breaches.append(StrategyRiskBreach(
                 strategy_name=strategy_name,
@@ -80,19 +82,16 @@ class StrategyRiskMonitor:
                 message=f"Strategy {strategy_name} volatility {vol:.4f} exceeds limit {self.limits.max_volatility}"
             ))
 
-        if len(returns) >= 20:
-            clean = returns.dropna()
-            if len(clean) >= 20:
-                var_95 = np.percentile(clean, 5)
-                if var_95 < self.limits.max_var_95:
-                    breaches.append(StrategyRiskBreach(
-                        strategy_name=strategy_name,
-                        metric='var_95',
-                        value=var_95,
-                        limit=self.limits.max_var_95,
-                        severity='warning',
-                        message=f"Strategy {strategy_name} VaR95 {var_95:.4f} exceeds limit {self.limits.max_var_95}"
-                    ))
+        var_95 = self.policy.historical_var(returns, min_obs=20)
+        if var_95 is not None and var_95 < self.limits.max_var_95:
+            breaches.append(StrategyRiskBreach(
+                strategy_name=strategy_name,
+                metric='var_95',
+                value=var_95,
+                limit=self.limits.max_var_95,
+                severity='warning',
+                message=f"Strategy {strategy_name} VaR95 {var_95:.4f} exceeds limit {self.limits.max_var_95}"
+            ))
 
         return breaches
 
@@ -103,19 +102,19 @@ class StrategyRiskMonitor:
 
         clean = returns.dropna()
 
-        cumulative = (1 + returns).cumprod()
-        peak = cumulative.expanding().max()
-        drawdown = (cumulative - peak) / peak
+        drawdown = self.policy.drawdown_series(returns)
 
-        var_95 = np.percentile(clean, 5) if len(clean) >= 20 else np.nan
+        var_value = self.policy.historical_var(returns, min_obs=20)
+        var_95 = var_value if var_value is not None else np.nan
         std = clean.std() if len(clean) > 1 else np.nan
         mean = clean.mean() if len(clean) > 0 else np.nan
         sharpe = (mean / std * np.sqrt(TRADING_DAYS)) if std and std > 0 else np.nan
 
         return {
-            'max_drawdown': drawdown.min(),
+            'max_drawdown': self.policy.max_drawdown(returns),
             'volatility': std * np.sqrt(TRADING_DAYS) if std and std > 0 else np.nan,
             'var_95': var_95,
             'sharpe': sharpe,
-            'total_return': cumulative.iloc[-1] - 1 if len(cumulative) > 0 else 0,
+            'total_return': ((1 + returns).cumprod().iloc[-1] - 1
+                             if len(returns) > 0 else 0),
         }
