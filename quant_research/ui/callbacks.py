@@ -17,6 +17,7 @@ except ImportError:
     clear_output = lambda: None
 import pandas as pd
 import numpy as np
+import matplotlib.pyplot as plt
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from ..data.manager import DataManager
@@ -700,7 +701,7 @@ class CallbacksMixin:
 
                 print(f"🔍 Testing {total:,} combinations on TRAINING window…")
                 pb = widgets.IntProgress(value=0, max=total, description='Optimising:',
-                                         bar_style='info', layout=Layout(width='400px'))
+                                         bar_style='info', layout=widgets.Layout(width='400px'))
                 display(pb)
 
                 best_val, best_combo = -np.inf, None

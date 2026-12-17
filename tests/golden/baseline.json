@@ -1,0 +1,98 @@
+{
+  "buy_hold": {
+    "A": {
+      "annual_volatility": 0.15908626143524765,
+      "cagr": -0.12543250906923464,
+      "calmar_ratio": -0.6236807121317677,
+      "max_drawdown": -0.20111654349627214,
+      "sharpe_ratio": -0.7695068931472396,
+      "sortino_ratio": -1.11174290541924,
+      "total_return": -0.12543250906923464
+    },
+    "B": {
+      "annual_volatility": 0.1798421974923366,
+      "cagr": -0.12305709503779116,
+      "calmar_ratio": -0.6285399684767335,
+      "max_drawdown": -0.1957824501376102,
+      "sharpe_ratio": -0.6459046706993775,
+      "sortino_ratio": -0.8821426832868582,
+      "total_return": -0.12305709503779116
+    },
+    "C": {
+      "annual_volatility": 0.1656233423534012,
+      "cagr": 0.03362319899801225,
+      "calmar_ratio": 0.2043993078697114,
+      "max_drawdown": -0.16449761669175716,
+      "sharpe_ratio": 0.276192765137482,
+      "sortino_ratio": 0.3896582124866931,
+      "total_return": 0.03362319899801225
+    }
+  },
+  "fund": {
+    "book_returns": {
+      "book_a": 0.35279999999999995,
+      "book_b": 0.25200000000000006
+    },
+    "final_nav": 1.3528570709918,
+    "weights": {
+      "book_a": 0.5,
+      "book_b": 0.5
+    }
+  },
+  "long_short": {
+    "PORTFOLIO": {
+      "annual_volatility": 0.22686206320179292,
+      "cagr": -0.2327716785681635,
+      "calmar_ratio": -0.7723895998763504,
+      "max_drawdown": -0.3013656302537311,
+      "sharpe_ratio": -1.054082203648907,
+      "sortino_ratio": -1.3911240070650979,
+      "total_return": -0.2327716785681635
+    }
+  },
+  "ma_crossover": {
+    "A": {
+      "annual_volatility": 0.15364190784600743,
+      "cagr": -0.10934139438225221,
+      "calmar_ratio": -0.49590516427067816,
+      "max_drawdown": -0.22048851728144292,
+      "sharpe_ratio": -0.6767201218807352,
+      "sortino_ratio": -0.888310720303219,
+      "total_return": -0.10934139438225221
+    },
+    "B": {
+      "annual_volatility": 0.1675453843828699,
+      "cagr": -0.073441507797254,
+      "calmar_ratio": -0.46701115375106766,
+      "max_drawdown": -0.1572585733924478,
+      "sharpe_ratio": -0.37185738749537217,
+      "sortino_ratio": -0.5314656485341139,
+      "total_return": -0.073441507797254
+    },
+    "C": {
+      "annual_volatility": 0.15879320859471902,
+      "cagr": -0.05366061019471935,
+      "calmar_ratio": -0.2903644558155657,
+      "max_drawdown": -0.18480433510361752,
+      "sharpe_ratio": -0.26816032087224856,
+      "sortino_ratio": -0.3726771661128889,
+      "total_return": -0.05366061019471935
+    }
+  },
+  "polymarket": {
+    "allocation": {
+      "M1": 0.47384811902808066,
+      "M2": 0.5261518809719193
+    },
+    "metrics": {
+      "annual_volatility": 0.004757891409469569,
+      "cagr": -0.09155869339358635,
+      "calmar_ratio": -3.0494994662830712,
+      "max_drawdown": -0.030024170984749854,
+      "sharpe_ratio": -20.17606415665951,
+      "sortino_ratio": -12.516637000325272,
+      "total_return": -0.030024170984749854
+    },
+    "n_markets": 2
+  }
+}

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "quant-research"
 version = "0.1.0"
 description = "Institutional-grade hedge-fund backtesting platform"
-requires-python = ">=3.9"
+requires-python = ">=3.12"
 dependencies = [
     "numpy",
     "pandas",
@@ -29,3 +29,14 @@ include = ["quant_research*"]
 
 [project.urls]
 Home = "https://github.com/tangu/quant_research"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+# Start conservative: catch syntax errors and undefined names only.
+select = ["E9", "F821"]
