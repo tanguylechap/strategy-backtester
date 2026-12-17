@@ -18,6 +18,7 @@ from ._shared import (
     process_single_ticker,
 )
 from .config import BacktestConfig
+from .result import BacktestResult
 
 # Map display names (used by UI) to internal names (used by registry)
 DISPLAY_TO_INTERNAL: Dict[str, str] = {s.display: s.internal for s in StrategyType}
@@ -273,10 +274,10 @@ class PluginBacktestRunner:
 
         raw_returns = apply_drawdown_kill(raw_returns, max_drawdown_kill)
 
-        return {
+        return BacktestResult.from_legacy({
             'results_dict': results_dict,
             'raw_returns': raw_returns,
-        }
+        })
 
     def _process_single_ticker(self, ticker, data, capital, strategy,
                                params, plugin, regimes_dict, benchmark_data,
@@ -407,10 +408,10 @@ class PluginBacktestRunner:
             cost_pct=cost_pct,
         )
 
-        return {
+        return BacktestResult.from_legacy({
             "individual_results": individual_results,
             "composed_signal": composed_signal,
             "composed_returns": net_ret,
             "metrics": metrics,
             "equity_curve": eq,
-        }
+        })

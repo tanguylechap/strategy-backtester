@@ -11,6 +11,7 @@ from ..alpha.ranking_generator import RankingAlphaGenerator
 from .. import config
 from ..config.constants import TRADING_DAYS
 from .config import BacktestConfig
+from .result import BacktestResult
 from ._shared import (
     extract_benchmark_returns as _extract_benchmark_returns,
     aggregate_regimes as _aggregate_regimes,
@@ -107,6 +108,7 @@ class BacktestRunner:
             leverage_cost: float = 0.0,
             max_drawdown_kill: float = 0.0,
             regime_multipliers: Dict[str, float] = None,
+            config: Optional[BacktestConfig] = None,
             ) -> Dict[str, Any]:
         """
         Returns a dictionary with:
@@ -117,34 +119,18 @@ class BacktestRunner:
             'last_orchestrator_regimes' : optional
             'last_orchestrator_raw_returns' : optional
         """
+        if config is not None:
+            return self.run_with_config(
+                strategy=strategy, tickers=tickers, data_dict=data_dict,
+                capital=capital, params=params, regimes_dict=regimes_dict,
+                benchmark_data=benchmark_data, factor_data=factor_data,
+                composite_signal=composite_signal,
+                cross_asset_data=cross_asset_data, config=config)
+
         params = dict(params or {})
         regimes_dict = regimes_dict or {}
         cross_asset_data = cross_asset_data or {}
         orchestrator_strategies = orchestrator_strategies or []
-
-        # Build parameter config from function arguments
-        _ml_keys = ['ml_model_type', 'ml_n_estimators', 'ml_max_depth',
-                     'ml_train_window', 'ml_test_window', 'ml_purge_window',
-                     'ml_embargo_window', 'ml_regime_checkbox', 'ml_n_regimes',
-                     'ml_vol_scale', 'ml_vol_window', 'ml_signal_type',
-                     'ml_threshold', 'ml_tune_checkbox', 'ml_tune_n_estimators',
-                     'ml_tune_max_depth', 'ml_retune_every', 'ml_signal_smoothing',
-                     'ml_target_vol', 'target_type', 'use_cross_sectional',
-                     'use_ensemble', 'ensemble_weighting', 'ensemble_validation_pct',
-                     'ensemble_stability_floor', 'ensemble_regime_adapt',
-                     'ensemble_max_correlation', 'ensemble_diversity_force',
-                     'use_state_machine', 'state_min_hold', 'state_entry_threshold',
-                     'state_exit_threshold', 'use_expanding_window',
-                     'ranking_loss_type', 'ranking_score_threshold', 'sector_neutral',
-                     'rebalance_freq', 'ls_rebalance_freq',
-                     'use_orchestrator', 'orchestrator_strategies',
-                     'orchestrator_lookback', 'orchestrator_max_weight',
-                     'orchestrator_rebalance_freq', 'orchestrator_window_type',
-                     'mc_checkbox', 'risk_free_rate', 'leverage_cost',
-                     'max_drawdown_kill', 'regime_multipliers']
-        _caller_locals = locals()
-        _kw = {k: _caller_locals.get(k) for k in _ml_keys}
-        _kw = {k: v for k, v in _kw.items() if v is not None}
 
         # --- Orchestrator path ---
         if use_orchestrator:
@@ -314,11 +300,11 @@ class BacktestRunner:
                     'metrics': metrics,
                 }
             }
-            return {
+            return BacktestResult.from_legacy({
                 'results_dict': results_dict,
                 'raw_returns': raw_returns,
                 'last_ml_gen': last_ml_gen,
-            }
+            })
 
         # --- ML Alpha ---
         if strategy == 'ML Alpha':
@@ -466,11 +452,11 @@ class BacktestRunner:
             raw_returns = pd.concat(aligned_returns, axis=1).mean(axis=1)
             raw_returns = self._apply_drawdown_kill(raw_returns, max_drawdown_kill)
 
-            return {
+            return BacktestResult.from_legacy({
                 'results_dict': results_dict,
                 'raw_returns': raw_returns,
                 'last_ml_gen': last_ml_gen,
-            }
+            })
 
         # --- General strategies (Composite Alpha, Buy & Hold, etc.) ---
         results_dict = {}
@@ -496,10 +482,10 @@ class BacktestRunner:
         raw_returns = pd.concat(aligned, axis=1).mean(axis=1)
         raw_returns = self._apply_drawdown_kill(raw_returns, max_drawdown_kill)
 
-        return {
+        return BacktestResult.from_legacy({
             'results_dict': results_dict,
             'raw_returns': raw_returns,
-        }
+        })
 
     def run_with_config(self,
                         strategy: str,
@@ -526,55 +512,7 @@ class BacktestRunner:
             regimes_dict=regimes_dict, benchmark_data=benchmark_data,
             factor_data=factor_data, composite_signal=composite_signal,
             cross_asset_data=cross_asset_data,
-            ml_model_type=config.ml.model_type,
-            ml_n_estimators=config.ml.n_estimators,
-            ml_max_depth=config.ml.max_depth,
-            ml_train_window=config.ml.train_window,
-            ml_test_window=config.ml.test_window,
-            ml_purge_window=config.ml.purge_window,
-            ml_embargo_window=config.ml.embargo_window,
-            ml_regime_checkbox=config.ml.regime_checkbox,
-            ml_n_regimes=config.ml.n_regimes,
-            ml_vol_scale=config.ml.vol_scale,
-            ml_vol_window=config.ml.vol_window,
-            ml_signal_type=config.ml.signal_type,
-            ml_threshold=config.ml.threshold,
-            ml_tune_checkbox=config.ml.tune_checkbox,
-            ml_tune_n_estimators=config.ml.tune_n_estimators,
-            ml_tune_max_depth=config.ml.tune_max_depth,
-            ml_retune_every=config.ml.retune_every,
-            ml_signal_smoothing=config.ml.signal_smoothing,
-            ml_target_vol=config.ml.target_vol,
-            use_ensemble=config.ensemble.use_ensemble,
-            ensemble_weighting=config.ensemble.weighting,
-            ensemble_validation_pct=config.ensemble.validation_pct,
-            ensemble_stability_floor=config.ensemble.stability_floor,
-            ensemble_regime_adapt=config.ensemble.regime_adapt,
-            ensemble_max_correlation=config.ensemble.max_correlation,
-            ensemble_diversity_force=config.ensemble.diversity_force,
-            use_cross_sectional=config.ml.use_cross_sectional,
-            use_state_machine=config.state_machine.use_state_machine,
-            state_min_hold=config.state_machine.min_hold,
-            state_entry_threshold=config.state_machine.entry_threshold,
-            state_exit_threshold=config.state_machine.exit_threshold,
-            use_expanding_window=config.walk_forward.use_expanding_window,
-            target_type=config.ml.target_type,
-            ranking_loss_type=config.ranking.loss_type,
-            ranking_score_threshold=config.ranking.score_threshold,
-            sector_neutral=config.ranking.sector_neutral,
-            rebalance_freq=config.rebalance.rebalance_freq,
-            ls_rebalance_freq=config.rebalance.ls_rebalance_freq,
-            use_orchestrator=config.orchestrator.use_orchestrator,
-            orchestrator_strategies=config.orchestrator.strategies,
-            orchestrator_lookback=config.orchestrator.lookback,
-            orchestrator_max_weight=config.orchestrator.max_weight,
-            orchestrator_rebalance_freq=config.orchestrator.rebalance_freq,
-            orchestrator_window_type=config.orchestrator.window_type,
-            mc_checkbox=config.risk.mc_checkbox,
-            risk_free_rate=config.risk.risk_free_rate,
-            leverage_cost=config.risk.leverage_cost,
-            max_drawdown_kill=config.risk.max_drawdown_kill,
-            regime_multipliers=config.risk.regime_multipliers,
+            **config.to_kwargs(),
         )
 
     @staticmethod
@@ -726,12 +664,12 @@ class BacktestRunner:
             'weights_history': weights_history,
         }
         results_dict = {'COMPOSITE': {'results': orch_res, 'metrics': metrics}}
-        return {
+        return BacktestResult.from_legacy({
             'results_dict': results_dict,
             'raw_returns': composite_raw,
             'last_orchestrator_regimes': list(regimes_dict.values())[0] if regimes_dict else None,
             'last_orchestrator_raw_returns': composite_raw,
-        }
+        })
 
     def _dispatch_run_strategy(self, strategy: str, data, capital: float, **params):
         """Dispatch to plugin or legacy StrategyEngine."""
@@ -779,10 +717,10 @@ class BacktestRunner:
         results_dict = {
             'PORTFOLIO': {'results': res, 'metrics': metrics},
         }
-        return {
+        return BacktestResult.from_legacy({
             'results_dict': results_dict,
             'raw_returns': res.get('raw_returns', res['returns']),
-        }
+        })
 
     def _run_strategy_portfolio(self, strategy_name, data_dict, capital, params,
                                 composite_signal=None):
