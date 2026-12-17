@@ -1,0 +1,41 @@
+# Validation Framework Configuration
+# All thresholds are generous defaults - only reject truly degenerate strategies
+
+validation:
+  # Default validation level (1=all, 2=moderate+, 3=complex)
+  default_level: 2
+
+  # Level 1: Mandatory for ALL strategies
+  level_1:
+    min_oos_sharpe: -1.0
+    min_cagr: -0.50
+    max_drawdown: -0.90
+    cost_shock_pct: 0.50
+
+  # Level 2: Standard for moderate+ complexity
+  level_2:
+    cpcv:
+      n_splits: 10
+      n_folds: 5
+      purge_days: 10
+      embargo_days: 5
+      min_train_days: 252
+      min_test_days: 21
+    pbo_threshold: 0.95
+    dsr_threshold: -3.0
+
+  # Level 3: Intensive for complex strategies
+  level_3:
+    synthetic:
+      generator: "garch"
+      n_synthetic_paths: 100
+      min_synthetic_sharpe: -0.5
+    regime:
+      # Keys must match the labels produced by AnalyticsEngine.classify_regimes
+      # (volatility method: 'Low Vol'/'High Vol'; trend method: 'Bull'/'Bear'/'Neutral').
+      min_sharpe_per_regime:
+        Low Vol: 0.5
+        High Vol: -0.5
+        Bull: 0.0
+        Bear: -1.0
+        Neutral: -1.0

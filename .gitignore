@@ -1,0 +1,33 @@
+__pycache__/
+*.pyc
+*.pyo
+.env
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+*.ipynb_checkpoints/
+
+# Environments / vendored tooling
+venv/
+.venv/
+env/
+node_modules/
+package.json
+package-lock.json
+bun.lock
+.opencode/
+
+# Runtime data / caches / state
+cache/
+backtest_state_*.json
+*.log
+*.so
+
+# Local artifacts
+Miniconda3-*.sh
+Untitled*.ipynb
+.DS_Store

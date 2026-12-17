@@ -1,0 +1,19 @@
+name: "Equal Weight Ensemble"
+composer: "equal_weight"
+risk_free_rate: 0.0
+cost_pct: 0.001
+strategies:
+  - strategy: "Moving Average Crossover"
+    params:
+      fast_ma: 20
+      slow_ma: 50
+  - strategy: "RSI Strategy"
+    params:
+      rsi_period: 14
+      oversold: 30
+      overbought: 70
+  - strategy: "Mean Reversion"
+    params:
+      lookback: 20
+      entry_z: 2.0
+      exit_z: 0.5

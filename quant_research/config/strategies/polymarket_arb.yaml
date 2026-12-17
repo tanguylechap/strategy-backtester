@@ -1,0 +1,17 @@
+name: "Polymarket Arb"
+description: "Single-condition arbitrage on Polymarket binary markets using orderbook mispricing"
+params:
+  arb_threshold: 0.05
+  min_volume: 1000
+  max_spread: 0.10
+  lookback: 20
+  use_liquidity_filter: true
+  cost_pct: 0.002
+risk:
+  vol_target: 0.15
+  max_drawdown: -0.30
+  kelly_fraction: 0.5
+validation:
+  level: 1
+  min_oos_sharpe: 0.5
+  max_pbo: 0.7

@@ -1,0 +1,11 @@
+name: "Buy & Hold"
+description: "Simple buy and hold strategy"
+params: {}
+risk:
+  vol_target: 0.15
+  max_drawdown: -0.50
+  kelly_fraction: 1.0
+validation:
+  level: 1
+  min_oos_sharpe: -1.0
+  max_pbo: 0.95

@@ -1,0 +1,22 @@
+# Global default configuration for Quant Research Platform
+# All numerical parameters live here - NOT in code
+
+strategy:
+  cost_pct: 0.001
+  risk_free_rate: 0.0
+  leverage_cost: 0.0
+  max_drawdown_kill: 0.0
+  use_trailing_stop: false
+  trailing_stop_pct: 0.20
+  use_confidence_sizing: false
+  sizing_target_vol: 0.15
+  sizing_dd_sensitivity: 2.0
+
+data:
+  cache_dir: "cache"
+  max_return_cap: 0.5
+  max_workers: 1
+
+ml:
+  ensemble_min_performance: 0.0
+  ensemble_stability_floor: 0.1

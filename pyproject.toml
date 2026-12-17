@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quant-research"
+version = "0.1.0"
+description = "Institutional-grade hedge-fund backtesting platform"
+requires-python = ">=3.9"
+dependencies = [
+    "numpy",
+    "pandas",
+    "yfinance",
+    "matplotlib",
+    "seaborn",
+    "ipywidgets",
+    "ipython",
+    "scipy",
+    "scikit-learn",
+]
+[project.optional-dependencies]
+ml = ["xgboost", "lightgbm", "statsmodels", "hmmlearn", "arch"]
+data = ["pandas_ta", "pandas-datareader", "python-dotenv", "pyyaml", "yfinance"]
+dev = ["pytest", "ruff"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["quant_research*"]
+
+[project.urls]
+Home = "https://github.com/tangu/quant_research"
