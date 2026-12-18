@@ -79,7 +79,6 @@ class HedgeFundBacktester(WidgetsMixin, CallbacksMixin, ViewsMixin):
 
         # Plugin registry
         self._plugin_registry = None
-        self._plugin_backtest_runner = None
         self._plugin_widgets: Dict[str, widgets.Widget] = {}
         self._visibility_engine: Optional[VisibilityRuleEngine] = None
         self._setup_plugin_registry()

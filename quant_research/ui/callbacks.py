@@ -376,8 +376,7 @@ class CallbacksMixin:
             regime_multipliers = self._get_regime_multipliers()
 
             try:
-                runner = self._plugin_backtest_runner if self._plugin_registry else self.backtest_runner
-                result = runner.run(
+                result = self.backtest_runner.run(
                     strategy=strategy,
                     tickers=tickers,
                     data_dict=self.data_dict,

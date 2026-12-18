@@ -8,6 +8,7 @@ from ..strategies.engine import StrategyEngine
 from ..analytics.engine import AnalyticsEngine
 from ..config.constants import TRADING_DAYS
 from .. import config
+from .plugin_optimiser import PluginOptimiser
 import logging
 
 logger = logging.getLogger(__name__)
@@ -17,6 +18,110 @@ class OptimisationRunner:
     Handles grid search, walk‑forward optimisation, and multiplier tuning.
     No UI dependencies – receives all parameters explicitly.
     """
+
+    _OPT_METRIC_KEYS = {
+        'Sharpe Ratio': 'sharpe_ratio', 'CAGR': 'cagr', 'Calmar Ratio': 'calmar_ratio',
+        'Sortino Ratio': 'sortino_ratio', 'Win Rate': 'win_rate',
+    }
+    _LEGACY_PRESERVE_COLUMNS = [
+        'Open', 'High', 'Low', 'Close', 'Adj Close', 'Volume', 'Returns',
+        'Log_Returns', 'Dollar_Volume', 'ADV_dollar', 'composite_signal',
+    ]
+
+    def __init__(self, optimiser: Optional[PluginOptimiser] = None):
+        self._optimiser = optimiser or PluginOptimiser()
+        self._ind_cache = {}
+
+    @staticmethod
+    def _params_key(params: Dict[str, Any]) -> tuple:
+        return tuple(sorted(params.items()))
+
+    @staticmethod
+    def _legacy_grid_combos(strategy: str, param_ranges: Dict[str, Any],
+                            base_params: Dict[str, Any]):
+        if strategy == 'Buy & Hold':
+            return None
+        p1_values = list(range(int(param_ranges['p1_min']),
+                               int(param_ranges['p1_max']) + 1,
+                               int(param_ranges['p1_step'])))
+        p2_values = list(range(int(param_ranges['p2_min']),
+                               int(param_ranges['p2_max']) + 1,
+                               int(param_ranges['p2_step'])))
+        if not p1_values or not p2_values:
+            return None
+        three_param_strategies = ('RSI Strategy', 'MACD Crossover')
+        if strategy in three_param_strategies:
+            p3_values = list(range(int(param_ranges['p3_min']),
+                                   int(param_ranges['p3_max']) + 1,
+                                   int(param_ranges['p3_step'])))
+            if not p3_values:
+                return None
+        else:
+            p3_values = [None]
+
+        combos = []
+        for p1, p2, p3 in itertools.product(p1_values, p2_values, p3_values):
+            params = dict(base_params)
+            fields: Dict[str, Any] = {}
+            if strategy == 'Moving Average Crossover':
+                if p1 >= p2:
+                    continue
+                params.update({'short_ma': p1, 'long_ma': p2})
+                fields.update({'param1': p1, 'param2': p2})
+            elif strategy == 'RSI Strategy':
+                overbought = p3 if p3 is not None else 70
+                if p2 >= overbought:
+                    continue
+                params.update({'rsi_period': p1, 'oversold': p2,
+                               'overbought': overbought})
+                fields.update({'param1': p1, 'param2': p2, 'param3': p3})
+            elif strategy == 'MACD Crossover':
+                fast, slow = min(p1, p2), max(p1, p2)
+                if fast == slow:
+                    continue
+                signal_period = p3 if p3 is not None else 9
+                params.update({'macd_fast': fast, 'macd_slow': slow,
+                               'macd_signal': signal_period})
+                fields.update({'param1': fast, 'param2': slow, 'param3': p3})
+            elif strategy == 'Mean Reversion (BB)':
+                params.update({'bb_period': p1, 'bb_std': p2})
+                fields.update({'param1': p1, 'param2': p2})
+            elif strategy == 'Momentum':
+                params.update({'lookback': p1, 'threshold': p2 / 100.0})
+                fields.update({'param1': p1, 'param2': p2})
+            else:
+                continue
+            combos.append((params, fields))
+        return combos
+
+    def _prepare_legacy_data(self, data: pd.DataFrame,
+                             max_return_cap: float) -> pd.DataFrame:
+        cols = [c for c in data.columns if c in self._LEGACY_PRESERVE_COLUMNS]
+        base = data[cols].copy()
+        if max_return_cap > 0 and 'Returns' in base.columns:
+            base['Returns'] = base['Returns'].clip(-max_return_cap, max_return_cap)
+        return base
+
+    def _map_legacy_results(self, combos, plugin_results, metric_key: str,
+                            include_raw_metric: bool) -> List[Dict[str, Any]]:
+        buckets: Dict[tuple, List[Dict[str, Any]]] = {}
+        for r in plugin_results:
+            key = self._params_key(r.get('params', {}))
+            buckets.setdefault(key, []).append(r)
+        out = []
+        for params, fields in combos:
+            bucket = buckets.get(self._params_key(params))
+            if not bucket:
+                continue
+            r = bucket.pop(0)
+            metrics = r.get('metrics', {})
+            entry = dict(fields)
+            entry['metric'] = r.get('score')
+            if include_raw_metric:
+                entry['raw_metric'] = metrics.get(metric_key)
+            entry['metrics'] = metrics
+            out.append(entry)
+        return out
 
     def grid_search_ticker(self, data, strategy, param_ranges, indicators,
                            macd_ind_fast, macd_ind_slow, macd_ind_signal,
@@ -30,129 +135,28 @@ class OptimisationRunner:
         """
         if strategy == 'Buy & Hold':
             return None, []
-
-        p1_values = list(range(param_ranges['p1_min'], param_ranges['p1_max'] + 1, param_ranges['p1_step']))
-        p2_values = list(range(param_ranges['p2_min'], param_ranges['p2_max'] + 1, param_ranges['p2_step']))
-        if not p1_values or not p2_values:
+        cost_pct = commission + slippage
+        base_params = {'cost_pct': cost_pct, 'risk_free_rate': rf_rate}
+        combos = self._legacy_grid_combos(strategy, param_ranges, base_params)
+        if not combos:
             return None, []
 
-        three_param_strategies = ['RSI Strategy', 'MACD Crossover']
-        if strategy in three_param_strategies:
-            p3_values = list(range(param_ranges['p3_min'], param_ranges['p3_max'] + 1, param_ranges['p3_step']))
-            if not p3_values:
-                return None, []
-        else:
-            p3_values = [None]
-
-        results = []
-        for p1, p2, p3 in itertools.product(p1_values, p2_values, p3_values):
-            params = {'cost_pct': commission + slippage, 'risk_free_rate': rf_rate}
-            # Build strategy-specific parameters
-            if strategy == 'Moving Average Crossover':
-                if p1 >= p2:
-                    continue
-                params.update({'short_ma': p1, 'long_ma': p2})
-            elif strategy == 'RSI Strategy':
-                overbought = p3 if p3 is not None else 70
-                if p2 >= overbought:
-                    continue
-                params.update({'rsi_period': p1, 'oversold': p2, 'overbought': overbought})
-            elif strategy == 'MACD Crossover':
-                fast = min(p1, p2)
-                slow = max(p1, p2)
-                if fast == slow:
-                    continue
-                signal = p3 if p3 is not None else 9
-                params.update({'macd_fast': fast, 'macd_slow': slow, 'macd_signal': signal})
-                p1, p2 = fast, slow
-            elif strategy == 'Mean Reversion (BB)':
-                params.update({'bb_period': p1, 'bb_std': p2})
-            elif strategy == 'Momentum':
-                params.update({'lookback': p1, 'threshold': p2 / 100.0})
-            else:
-                continue
-
-            # Prepare clean data with indicators
-            preserve_columns = ['Open', 'High', 'Low', 'Close', 'Adj Close',
-                                'Volume', 'Returns', 'Log_Returns', 'Dollar_Volume', 'ADV_dollar',
-                                'composite_signal']
-            data_clean = data[[col for col in data.columns if col in preserve_columns]].copy()
-            if max_return_cap > 0 and 'Returns' in data_clean.columns:
-                data_clean['Returns'] = data_clean['Returns'].clip(-max_return_cap, max_return_cap)
-
-            # Determine indicator parameters
-            if strategy == 'MACD Crossover':
-                mf, ms, msig = p1, p2, (p3 if p3 is not None else macd_ind_signal)
-                bp, bs = bb_ind_period, bb_ind_std
-            elif strategy == 'Mean Reversion (BB)':
-                mf, ms, msig = macd_ind_fast, macd_ind_slow, macd_ind_signal
-                bp, bs = p1, p2
-            else:
-                mf, ms, msig = macd_ind_fast, macd_ind_slow, macd_ind_signal
-                bp, bs = bb_ind_period, bb_ind_std
-
-            if not hasattr(self, '_ind_cache'):
-                self._ind_cache = {}
-            # Window identity must be part of the key: without it the first
-            # window's indicator frame is reused for every later window.
-            window_id = (data.index[0], data.index[-1], len(data))
-            ind_key = (mf, ms, msig, bp, bs, tuple(indicators), max_return_cap,
-                       window_id)
-            # Evict oldest entries if cache grows too large
-            if len(self._ind_cache) > 100:
-                keys_to_remove = list(self._ind_cache.keys())[:50]
-                for k in keys_to_remove:
-                    del self._ind_cache[k]
-            if ind_key not in self._ind_cache:
-                base = data[[col for col in data.columns if col in preserve_columns]].copy()
-                if max_return_cap > 0 and 'Returns' in base.columns:
-                    base['Returns'] = base['Returns'].clip(-max_return_cap, max_return_cap)
-                self._ind_cache[ind_key] = DataManager.add_indicators(
-                    base, indicators,
-                    macd_fast=mf, macd_slow=ms, macd_signal=msig,
-                    bb_period=bp, bb_std=bs, verbose=False)
-            data_clean = self._ind_cache[ind_key].copy()
-            if strategy == 'RSI Strategy' and 'RSI' in data_clean.columns:
-                data_clean = data_clean.drop(columns=['RSI'])
-
-            res = StrategyEngine.run_strategy(strategy, data_clean, capital, **params)
-            if not res:
-                continue
-
-            bench = benchmark_returns
-            mets = AnalyticsEngine.calculate_metrics(
-                res['returns'], res['equity_curve'], bench,
-                signals=res.get('signals'),
-                risk_free_rate=rf_rate, cost_pct=params.get('cost_pct', 0.0))
-
-            key_map = {
-                'Sharpe Ratio': 'sharpe_ratio', 'CAGR': 'cagr', 'Calmar Ratio': 'calmar_ratio',
-                'Sortino Ratio': 'sortino_ratio', 'Win Rate': 'win_rate',
-            }
-            metric_key = key_map[opt_metric]
-            metric_value = mets.get(metric_key)
-            if metric_value is None or not np.isfinite(metric_value):
-                continue
-
-            # turnover penalty
-            ann_to = mets.get('annual_turnover', 0)
-            cost = params.get('cost_pct', 0)
-            turnover_penalty = 0.0
-            if ann_to > 0 and cost > 0:
-                ann_vol = mets.get('annual_volatility', 0.15)
-                if ann_vol > 0:
-                    turnover_penalty = (ann_to * cost) / ann_vol
-            cost_adjusted_metric = metric_value - turnover_penalty
-
-            entry = {'param1': p1, 'param2': p2, 'metric': cost_adjusted_metric, 'raw_metric': metric_value, 'metrics': mets}
-            if strategy in three_param_strategies:
-                entry['param3'] = p3
-            results.append(entry)
-
-        if not results:
+        data_clean = self._prepare_legacy_data(data, max_return_cap)
+        metric_key = self._OPT_METRIC_KEYS.get(opt_metric, opt_metric)
+        _, plugin_results = self._optimiser.grid_search_ticker(
+            strategy=strategy, ticker='OPT', data=data_clean, capital=capital,
+            param_grid=[c[0] for c in combos], opt_metric=metric_key,
+            turnover_penalty=cost_pct, risk_free_rate=rf_rate,
+            cost_pct=cost_pct, benchmark_data=benchmark_returns)
+        if not plugin_results:
             return None, []
-        best = max(results, key=lambda x: x['metric'])
-        return best, results
+
+        out = self._map_legacy_results(combos, plugin_results, metric_key,
+                                       include_raw_metric=True)
+        if not out:
+            return None, []
+        best = max(out, key=lambda x: x['metric'])
+        return best, out
 
     def grid_search_universe(self, data_dict, strategy, param_ranges, indicators,
                              macd_ind_fast, macd_ind_slow, macd_ind_signal,
@@ -166,147 +170,39 @@ class OptimisationRunner:
         """Grid search across all tickers simultaneously (universe optimisation)."""
         if strategy == 'Buy & Hold' or not data_dict:
             return {}, []
-
-        p1_vals = list(range(param_ranges['p1_min'], param_ranges['p1_max']+1, param_ranges['p1_step']))
-        p2_vals = list(range(param_ranges['p2_min'], param_ranges['p2_max']+1, param_ranges['p2_step']))
-        if not p1_vals or not p2_vals:
-            return {}, []
-
-        three_param_strategies = ['RSI Strategy', 'MACD Crossover']
-        if strategy in three_param_strategies:
-            p3_vals = list(range(param_ranges['p3_min'], param_ranges['p3_max']+1, param_ranges['p3_step']))
-            if not p3_vals:
-                return {}, []
-        else:
-            p3_vals = [None]
-
-        tickers = list(data_dict.keys())
-        if benchmark_returns is not None and not benchmark_returns.empty:
-            if isinstance(benchmark_returns, pd.DataFrame) and 'Returns' in benchmark_returns.columns:
-                bench_returns_series = benchmark_returns['Returns']
-            elif isinstance(benchmark_returns, pd.Series):
-                bench_returns_series = benchmark_returns
-            else:
-                bench_returns_series = None
-        else:
-            bench_returns_series = None
-
-        key_map = {
-            'Sharpe Ratio': 'sharpe_ratio', 'CAGR': 'cagr', 'Calmar Ratio': 'calmar_ratio',
-            'Sortino Ratio': 'sortino_ratio', 'Win Rate': 'win_rate',
+        cost_pct = commission + slippage
+        base_params = {
+            'cost_pct': cost_pct, 'risk_free_rate': rf_rate,
+            'leverage_cost': leverage_cost, 'top_pct': top_pct,
+            'weighting': weighting, 'stability_filter': stability_filter,
+            'min_weight_change': min_weight_change, 'ls_max_weight': ls_max_weight,
+            'optimize_weights': optimize_weights, 'cov_window': cov_window,
+            'use_market_impact': use_market_impact,
+            'market_impact_coef': market_impact_coef,
+            'max_adv_fraction': max_adv_fraction,
         }
-        metric_key = key_map[opt_metric]
-
-        results = []
-        for p1, p2, p3 in itertools.product(p1_vals, p2_vals, p3_vals):
-            params = {
-                'cost_pct': commission + slippage, 'risk_free_rate': rf_rate,
-                'leverage_cost': leverage_cost, 'top_pct': top_pct, 'weighting': weighting,
-                'stability_filter': stability_filter, 'min_weight_change': min_weight_change,
-                'ls_max_weight': ls_max_weight, 'optimize_weights': optimize_weights,
-                'cov_window': cov_window, 'use_market_impact': use_market_impact,
-                'market_impact_coef': market_impact_coef, 'max_adv_fraction': max_adv_fraction,
-            }
-            # strategy-specific
-            if strategy == 'Moving Average Crossover':
-                params.update({'short_ma': p1, 'long_ma': p2})
-            elif strategy == 'RSI Strategy':
-                overbought = p3 if p3 is not None else 70
-                params.update({'rsi_period': p1, 'oversold': p2, 'overbought': overbought})
-            elif strategy == 'MACD Crossover':
-                fast = min(p1, p2); slow = max(p1, p2)
-                if fast == slow: continue
-                sig = p3 if p3 is not None else 9
-                params.update({'macd_fast': fast, 'macd_slow': slow, 'macd_signal': sig})
-                p1, p2 = fast, slow
-            elif strategy == 'Mean Reversion (BB)':
-                params.update({'bb_period': p1, 'bb_std': p2})
-            elif strategy == 'Momentum':
-                params.update({'lookback': p1, 'threshold': p2 / 100.0})
-            else:
-                continue
-
-            all_rets = []
-            common_idx = None
-            for ticker in tickers:
-                df_raw = data_dict[ticker].copy()
-                # drop indicator columns
-                ind_cols = [c for c in df_raw.columns if any(x in c for x in ['RSI','MACD','BB','ATR','SMA','EMA','VWAP','OBV'])]
-                df_clean = df_raw.drop(columns=ind_cols, errors='ignore')
-                if max_return_cap > 0 and 'Returns' in df_clean.columns:
-                    df_clean['Returns'] = df_clean['Returns'].clip(-max_return_cap, max_return_cap)
-
-                # indicator params
-                if strategy == 'MACD Crossover':
-                    mf, ms, msig = p1, p2, (p3 if p3 is not None else macd_ind_signal)
-                    bp, bs = bb_ind_period, bb_ind_std
-                elif strategy == 'Mean Reversion (BB)':
-                    mf, ms, msig = macd_ind_fast, macd_ind_slow, macd_ind_signal
-                    bp, bs = p1, p2
-                else:
-                    mf, ms, msig = macd_ind_fast, macd_ind_slow, macd_ind_signal
-                    bp, bs = bb_ind_period, bb_ind_std
-
-                if not hasattr(self, '_ind_cache'):
-                    self._ind_cache = {}
-                window_id = (data_dict[ticker].index[0],
-                             data_dict[ticker].index[-1],
-                             len(data_dict[ticker]))
-                ind_key = (ticker, mf, ms, msig, bp, bs, tuple(indicators),
-                           max_return_cap, window_id)
-                if ind_key not in self._ind_cache:
-                    raw = data_dict[ticker].copy()
-                    drop_cols = [c for c in raw.columns if any(x in c for x in ['RSI','MACD','BB','ATR','SMA','EMA','VWAP','OBV'])]
-                    base = raw.drop(columns=drop_cols, errors='ignore')
-                    if max_return_cap > 0 and 'Returns' in base.columns:
-                        base['Returns'] = base['Returns'].clip(-max_return_cap, max_return_cap)
-                    self._ind_cache[ind_key] = DataManager.add_indicators(
-                        base, indicators,
-                        macd_fast=mf, macd_slow=ms, macd_signal=msig,
-                        bb_period=bp, bb_std=bs, verbose=False)
-                df_clean = self._ind_cache[ind_key].copy()
-                if strategy == 'RSI Strategy' and 'RSI' in df_clean.columns:
-                    df_clean = df_clean.drop(columns=['RSI'])
-
-                res = StrategyEngine.run_strategy(strategy, df_clean, capital, **params)
-                if res and 'returns' in res:
-                    ret = res['returns'].copy()
-                    if hasattr(ret.index, 'tz') and ret.index.tz is not None:
-                        ret.index = ret.index.tz_localize(None)
-                    if common_idx is None:
-                        common_idx = ret.index
-                    else:
-                        common_idx = common_idx.intersection(ret.index)
-                    all_rets.append(ret)
-            min_tickers = max(1, int(len(tickers) * 0.5))
-            if len(all_rets) < min_tickers:
-                continue
-
-            aligned = [r.reindex(common_idx, fill_value=0.0) for r in all_rets]
-            port_ret = sum(aligned) / len(aligned)
-            eq = capital * (1 + port_ret).cumprod()
-            mets = AnalyticsEngine.calculate_metrics(port_ret, eq, bench_returns_series, risk_free_rate=rf_rate)
-            metric_value = mets.get(metric_key)
-            if metric_value is None or not np.isfinite(metric_value):
-                continue
-
-            ann_to = mets.get('annual_turnover', 0)
-            cost_pct = commission + slippage
-            turnover_penalty = 0.0
-            if ann_to > 0 and cost_pct > 0:
-                ann_vol = mets.get('annual_volatility', 0.15)
-                if ann_vol > 0:
-                    turnover_penalty = (ann_to * cost_pct) / ann_vol
-            metric_value -= turnover_penalty
-            entry = {'param1': p1, 'param2': p2, 'metric': metric_value, 'metrics': mets}
-            if strategy in three_param_strategies:
-                entry['param3'] = p3
-            results.append(entry)
-
-        if not results:
+        combos = self._legacy_grid_combos(strategy, param_ranges, base_params)
+        if not combos:
             return {}, []
-        best = max(results, key=lambda x: x['metric'])
-        return best, results
+
+        clean_data = {t: self._prepare_legacy_data(df, max_return_cap)
+                      for t, df in data_dict.items()}
+        metric_key = self._OPT_METRIC_KEYS.get(opt_metric, opt_metric)
+        plugin_results, _ = self._optimiser.grid_search_universe(
+            strategy=strategy, data_dict=clean_data, capital=capital,
+            param_grid=[c[0] for c in combos], opt_metric=metric_key,
+            turnover_penalty=cost_pct, risk_free_rate=rf_rate,
+            cost_pct=0.0, benchmark_data=benchmark_returns,
+            min_success_fraction=0.5)
+        if not plugin_results:
+            return {}, []
+
+        out = self._map_legacy_results(combos, plugin_results, metric_key,
+                                       include_raw_metric=False)
+        if not out:
+            return {}, []
+        best = max(out, key=lambda x: x['metric'])
+        return best, out
 
     def run_walk_forward(self, data, strategy, param_ranges, indicators,
                          macd_ind_fast, macd_ind_slow, macd_ind_signal,

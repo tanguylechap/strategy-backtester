@@ -6,6 +6,7 @@ from typing import Dict, List, Optional, Tuple, Any
 from ..data.manager import DataManager
 from ..strategies.engine import StrategyEngine
 from ..strategies.orchestrator import StrategyOrchestrator
+from ..strategies.registry import StrategyType
 from ..analytics.engine import AnalyticsEngine
 from ..alpha.ranking_generator import RankingAlphaGenerator
 from .. import config
@@ -23,6 +24,9 @@ from ._shared import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Map display names (used by UI) to internal names (used by registry)
+DISPLAY_TO_INTERNAL: Dict[str, str] = {s.display: s.internal for s in StrategyType}
 
 
 class BacktestRunner:
@@ -50,10 +54,10 @@ class BacktestRunner:
         return _inject_composite_signal(df, ticker, composite_signal)
 
     def run(self,
-            strategy: str,
-            tickers: List[str],
-            data_dict: Dict[str, pd.DataFrame],
-            capital: float,
+            strategy: str = "",
+            tickers: Optional[List[str]] = None,
+            data_dict: Optional[Dict[str, pd.DataFrame]] = None,
+            capital: float = 1_000_000.0,
             params: Dict[str, Any] = None,
             regimes_dict: Dict[str, str] = None,
             benchmark_data: Optional[pd.DataFrame] = None,
@@ -110,6 +114,9 @@ class BacktestRunner:
             max_drawdown_kill: float = 0.0,
             regime_multipliers: Dict[str, float] = None,
             config: Optional[BacktestConfig] = None,
+            mode: str = 'single',
+            strategies: Optional[List[Dict[str, Any]]] = None,
+            composer_name: str = 'equal_weight',
             ) -> Dict[str, Any]:
         """
         Returns a dictionary with:
@@ -129,9 +136,21 @@ class BacktestRunner:
                 cross_asset_data=cross_asset_data, config=config)
 
         params = dict(params or {})
+        tickers = tickers or []
+        data_dict = data_dict or {}
         regimes_dict = regimes_dict or {}
         cross_asset_data = cross_asset_data or {}
         orchestrator_strategies = orchestrator_strategies or []
+
+        if mode == 'compose':
+            if len(tickers) != 1:
+                raise ValueError("Composer mode requires exactly one ticker.")
+            return self.compose_strategies(
+                ticker=tickers[0], data=data_dict[tickers[0]], capital=capital,
+                strategies=strategies or [], composer_name=composer_name,
+                risk_free_rate=risk_free_rate,
+                cost_pct=params.get('cost_pct', 0.001),
+            )
 
         # --- Orchestrator path ---
         if use_orchestrator:
@@ -379,7 +398,8 @@ class BacktestRunner:
                     df['ml_signal'] = signal.reindex(df.index, method='ffill').fillna(0.0)
                     rd = self._process_single_ticker(ticker, df, per_ticker_capital, 'ML Alpha', params,
                                                      regimes_dict, benchmark_data, factor_data,
-                                                     regime_multipliers, leverage_cost)
+                                                     regime_multipliers, leverage_cost,
+                                                     use_plugin=False)
                     if rd:
                         results_dict[ticker] = rd
             else:
@@ -433,7 +453,8 @@ class BacktestRunner:
                     df['ml_signal'] = signal.reindex(df.index, method='ffill').fillna(0.0)
                     rd = self._process_single_ticker(ticker, df, per_ticker_capital, 'ML Alpha', params,
                                                      regimes_dict, benchmark_data, factor_data,
-                                                     regime_multipliers, leverage_cost)
+                                                     regime_multipliers, leverage_cost,
+                                                     use_plugin=False)
                     if rd:
                         results_dict[ticker] = rd
                     last_ml_gen = ml_gen
@@ -461,6 +482,16 @@ class BacktestRunner:
             })
 
         # --- General strategies (Composite Alpha, Buy & Hold, etc.) ---
+        plugin = None
+        if self._plugin_registry is not None:
+            plugin_cls = self._resolve_plugin(strategy)
+            if plugin_cls is None:
+                known = self._plugin_registry.list_strategies()
+                raise ValueError(
+                    f"Strategy '{strategy}' not found. Known: {known}")
+            plugin = plugin_cls()
+            params = self._merge_plugin_config(strategy, plugin, params)
+
         results_dict = {}
         all_raw = []
         for ticker in tickers:
@@ -469,7 +500,8 @@ class BacktestRunner:
                 df = self._inject_composite_signal(df, ticker, composite_signal)
             rd = self._process_single_ticker(ticker, df, capital, strategy, params,
                                              regimes_dict, benchmark_data, factor_data,
-                                             regime_multipliers, leverage_cost)
+                                             regime_multipliers, leverage_cost,
+                                             plugin=plugin)
             if rd:
                 results_dict[ticker] = rd
                 all_raw.append(rd['results'].get('raw_returns', rd['results']['returns']))
@@ -523,13 +555,52 @@ class BacktestRunner:
 
     def _process_single_ticker(self, ticker, data, capital, strategy,
                                params, regimes_dict, benchmark_data, factor_data,
-                               regime_multipliers=None, leverage_cost=0.0):
+                               regime_multipliers=None, leverage_cost=0.0,
+                               plugin=None, use_plugin: bool = True):
+        if plugin is not None:
+            def dispatch(_strategy, _data, _capital, **_params):
+                return plugin.run({ticker: _data}, _capital, **_params)
+        elif use_plugin:
+            def dispatch(_strategy, _data, _capital, **_params):
+                return self._dispatch_run_strategy(_strategy, _data, _capital, **_params)
+        else:
+            def dispatch(_strategy, _data, _capital, **_params):
+                return StrategyEngine.run_strategy(_strategy, _data, _capital, **_params)
         return _process_single_ticker(
             ticker, data, capital, strategy, params,
             regimes_dict, benchmark_data, factor_data,
-            self._dispatch_run_strategy,
+            dispatch,
             regime_multipliers=regime_multipliers,
             leverage_cost=leverage_cost)
+
+    def _merge_plugin_config(self, strategy: str, plugin: Any,
+                             caller_params: Dict[str, Any]) -> Dict[str, Any]:
+        """Load YAML plugin config & merge with caller params, validate against schema."""
+        from ..config.plugin_config import load_plugin_config, validate_against_schema
+        schema = getattr(plugin, 'params_schema', None)
+        if schema is None:
+            schema = plugin.get_schema() if hasattr(plugin, 'get_schema') else None
+        yaml_params = {}
+        internal_name = DISPLAY_TO_INTERNAL.get(
+            strategy, strategy.lower().replace(' ', '_'))
+        try:
+            yaml_params = load_plugin_config(internal_name, schema=None)
+        except (FileNotFoundError, IOError):
+            pass
+        merged = {**yaml_params, **caller_params}
+        if schema:
+            merged = validate_against_schema(merged, schema)
+        return merged
+
+    def _resolve_plugin(self, strategy: str):
+        if self._plugin_registry is None:
+            return None
+        plugin_cls = self._plugin_registry.get_strategy(strategy)
+        if plugin_cls is None:
+            internal_name = DISPLAY_TO_INTERNAL.get(strategy)
+            if internal_name:
+                plugin_cls = self._plugin_registry.get_strategy(internal_name)
+        return plugin_cls
 
     @staticmethod
     def _apply_state_machine(signal, min_hold, entry_threshold, exit_threshold):
@@ -673,30 +744,42 @@ class BacktestRunner:
             'last_orchestrator_raw_returns': composite_raw,
         })
 
-    def _dispatch_run_strategy(self, strategy: str, data, capital: float, **params):
+    def _dispatch_run_strategy(self, strategy: str, data, capital: float,
+                               ticker: Optional[str] = None, **params):
         """Dispatch to plugin or legacy StrategyEngine."""
         if self._plugin_registry:
-            plugin_cls = self._plugin_registry.get_strategy(strategy)
+            plugin_cls = self._resolve_plugin(strategy)
             if plugin_cls is not None:
                 plugin = plugin_cls()
-                return plugin.run(data, capital, **params)
+                merged = self._merge_plugin_config(strategy, plugin, params)
+                payload = {ticker: data} if ticker is not None else data
+                return plugin.run(payload, capital, **merged)
         return StrategyEngine.run_strategy(strategy, data, capital, **params)
 
     def _run_long_short(self, tickers, data_dict, capital, params,
                         regimes_dict, benchmark_data, composite_signal,
                         mc_checkbox, rf_rate, regime_multipliers,
                         leverage_cost):
-        """Long-short portfolio with regime multipliers applied.
-
-        Single merged path (Phase 1): dispatch goes through
-        _dispatch_run_strategy, which uses the plugin registry when
-        available and falls back to StrategyEngine otherwise.
-        """
-        if composite_signal is None:
+        """Long-short portfolio with regime multipliers applied."""
+        params = dict(params)
+        metrics_cost_pct = params.get('cost_pct', 0.0)
+        plugin = None
+        if self._plugin_registry is not None:
+            plugin_cls = self._resolve_plugin('Long-Short Portfolio')
+            if plugin_cls is None:
+                known = self._plugin_registry.list_strategies()
+                raise ValueError(
+                    f"Strategy 'Long-Short Portfolio' not found. Known: {known}")
+            plugin = plugin_cls()
+            params = self._merge_plugin_config(
+                'Long-Short Portfolio', plugin, params)
+        elif composite_signal is None:
             raise ValueError("Composite signal required for Long-Short Portfolio.")
-        for t in tickers:
-            if t in data_dict:
-                data_dict[t] = self._inject_composite_signal(data_dict[t], t, composite_signal)
+        if composite_signal is not None:
+            for t in tickers:
+                if t in data_dict:
+                    data_dict[t] = self._inject_composite_signal(
+                        data_dict[t], t, composite_signal)
 
         regimes_series = _aggregate_regimes(regimes_dict)
         params['regimes'] = regimes_series
@@ -705,7 +788,11 @@ class BacktestRunner:
         params['beta_neutral'] = params.get('beta_neutral', False)
         params['optimization_objective'] = params.get('optimization_objective', 'sharpe')
 
-        res = self._dispatch_run_strategy('Long-Short Portfolio', data_dict, capital, **params)
+        if plugin is not None:
+            res = plugin.run(data_dict, capital, **params)
+        else:
+            res = self._dispatch_run_strategy(
+                'Long-Short Portfolio', data_dict, capital, **params)
         if not res:
             raise ValueError("Long-Short Portfolio strategy failed.")
 
@@ -713,7 +800,7 @@ class BacktestRunner:
         metrics = AnalyticsEngine.calculate_metrics(
             res['returns'], res['equity_curve'], bench_ret,
             signals=res.get('signals'), trades=res.get('trades'),
-            risk_free_rate=rf_rate, cost_pct=params.get('cost_pct', 0.0),
+            risk_free_rate=rf_rate, cost_pct=metrics_cost_pct,
             n_trials=1)
 
         results_dict = {
@@ -726,7 +813,7 @@ class BacktestRunner:
 
     def _run_strategy_portfolio(self, strategy_name, data_dict, capital, params,
                                 composite_signal=None):
-        """Equal‑weighted composite returns for a strategy across all tickers."""
+        """Equal-weighted composite returns for a strategy across all tickers."""
         if strategy_name in ('ML Alpha', 'Ranking Alpha'):
             raise ValueError(f"{strategy_name} cannot be used inside the Orchestrator.")
         if strategy_name == 'Composite Alpha' and composite_signal is None:
@@ -742,7 +829,8 @@ class BacktestRunner:
         for ticker, df in data_dict.items():
             if strategy_name == 'Composite Alpha' and composite_signal is not None:
                 df = self._inject_composite_signal(df, ticker, composite_signal)
-            res = self._dispatch_run_strategy(strategy_name, df, capital, **params)
+            res = self._dispatch_run_strategy(
+                strategy_name, df, capital, ticker=ticker, **params)
             if res and 'returns' in res:
                 all_returns.append(res['returns'])
         if not all_returns:
@@ -751,3 +839,104 @@ class BacktestRunner:
         for s in all_returns[1:]:
             common = common.intersection(s.index)
         return pd.concat([s.reindex(common, fill_value=0.0) for s in all_returns], axis=1).mean(axis=1)
+
+    def compose_strategies(
+        self,
+        ticker: str,
+        data: pd.DataFrame,
+        capital: float,
+        strategies: List[Dict[str, Any]],
+        composer_name: str = "equal_weight",
+        risk_free_rate: float = 0.0,
+        cost_pct: float = 0.001,
+    ) -> Dict[str, Any]:
+        """Run multiple strategies and compose their signals into a single result.
+
+        Each strategy is run individually via :meth:`run`. The composer plugin
+        blends their signals, then the blended signal drives a final backtest.
+        """
+        if self._plugin_registry is None:
+            raise ValueError("Plugin registry required for compose mode.")
+        individual_results: Dict[str, Dict[str, Any]] = {}
+        all_signals: Dict[str, pd.DataFrame] = {}
+
+        for entry in strategies:
+            strat_name = entry.get("strategy", "")
+            params = entry.get("params", {})
+            if not strat_name:
+                continue
+
+            try:
+                res = self.run(
+                    strategy=strat_name,
+                    tickers=[ticker],
+                    data_dict={ticker: data.copy()},
+                    capital=capital,
+                    params={**params, "cost_pct": cost_pct,
+                            "risk_free_rate": risk_free_rate},
+                    risk_free_rate=risk_free_rate,
+                )
+            except Exception as e:
+                logger.warning("Strategy '%s' failed in composer: %s", strat_name, e)
+                continue
+
+            rd = res.get("results_dict", {})
+            if ticker not in rd:
+                continue
+            ticker_res = rd[ticker]
+            result_data = ticker_res.get("results", {})
+            metrics = ticker_res.get("metrics", {})
+
+            individual_results[strat_name] = {
+                "results": result_data,
+                "metrics": metrics,
+            }
+
+            raw_sig = result_data.get("signals", None)
+            if raw_sig is not None:
+                if isinstance(raw_sig, pd.Series):
+                    sig_df = raw_sig.to_frame(name="Signal")
+                elif isinstance(raw_sig, pd.DataFrame):
+                    sig_df = raw_sig
+                else:
+                    sig_df = pd.DataFrame(raw_sig, columns=["Signal"])
+                all_signals[strat_name] = sig_df
+
+        if not all_signals:
+            raise ValueError("No strategies produced valid signals for composition.")
+
+        composer_cls = self._plugin_registry.get_composer(composer_name)
+        if composer_cls is None:
+            raise ValueError(f"Composer '{composer_name}' not found in registry.")
+        composer = composer_cls()
+
+        data_dict = {ticker: data.copy()}
+        composed_signal = composer.compose(data_dict, all_signals)
+
+        df = data.copy()
+        signal_series = (composed_signal.iloc[:, 0]
+                         if isinstance(composed_signal, pd.DataFrame)
+                         else composed_signal)
+        pos = signal_series.reindex(df.index, fill_value=0.0).shift(1).fillna(0.0)
+        price_col = "Adj Close" if "Adj Close" in df.columns else "Close"
+        ret = df[price_col].pct_change().fillna(0)
+        gross_ret = pos * ret
+        net_ret = CostModel.from_cost_pct(cost_pct).net_returns(
+            gross_ret, pos.diff().abs())
+        eq = capital * (1 + net_ret).cumprod()
+
+        metrics = AnalyticsEngine.calculate_metrics(
+            net_ret, eq,
+            signals=composed_signal,
+            trades=pd.DataFrame(),
+            risk_free_rate=risk_free_rate,
+            cost_pct=cost_pct,
+        )
+
+        return BacktestResult.from_legacy({
+            "individual_results": individual_results,
+            "composed_signal": composed_signal,
+            "composed_returns": net_ret,
+            "metrics": metrics,
+            "equity_curve": eq,
+        })

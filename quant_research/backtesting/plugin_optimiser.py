@@ -177,6 +177,7 @@ class PluginOptimiser:
         risk_free_rate: float = 0.0,
         cost_pct: float = 0.001,
         benchmark_data: Optional[pd.DataFrame] = None,
+        min_success_fraction: float = 0.0,
     ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
         """Grid search over parameters across a universe of tickers.
 
@@ -230,6 +231,9 @@ class PluginOptimiser:
                 all_metrics.append(m)
 
             if not all_returns:
+                continue
+            if (min_success_fraction > 0
+                    and len(all_returns) < max(1, int(len(tickers) * min_success_fraction))):
                 continue
 
             # Align to common index, equally weight

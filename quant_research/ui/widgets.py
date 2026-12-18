@@ -41,7 +41,7 @@ class WidgetsMixin:
                         MLAlphaAdapter, RankingAlphaAdapter]:
                 r.register(cls)
             self._plugin_registry = r
-            self._plugin_backtest_runner = PluginBacktestRunner(registry=r)
+            self.backtest_runner = PluginBacktestRunner(registry=r)
         except Exception as e:
             logger.warning("Plugin registry setup failed: %s", e)
             self._plugin_registry = None
