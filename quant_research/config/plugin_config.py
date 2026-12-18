@@ -6,7 +6,7 @@ then provides helpers to export a full backtest config back to YAML.
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, List, Optional, Type
+from typing import Any, Dict, List, Optional
 
 import yaml
 

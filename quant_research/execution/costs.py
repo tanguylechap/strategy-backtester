@@ -64,7 +64,7 @@ class CostModel:
 
     def return_cost(self, position_changes: pd.Series) -> pd.Series:
         """Legacy daily cost drag: ``|position change| * commission_rate``."""
-        return position_changes * self.commission_rate
+        return position_changes.fillna(0.0) * self.commission_rate
 
     def net_returns(self, gross_returns: pd.Series,
                     position_changes: pd.Series) -> pd.Series:
@@ -87,8 +87,10 @@ class CostModel:
                 try:
                     loc = data.index.get_loc(date)
                     if isinstance(loc, int):
-                        start_idx = max(0, loc - 20)
-                        adv_21 = data['Dollar_Volume'].iloc[start_idx:loc+1].mean()
+                        # Use completed prior sessions only (PIT at market open).
+                        end_idx = loc if loc > 0 else 1
+                        start_idx = max(0, end_idx - 20)
+                        adv_21 = data['Dollar_Volume'].iloc[start_idx:end_idx].mean()
                     else:
                         adv_21 = data['Dollar_Volume'].rolling(
                             21, min_periods=5).mean().loc[date]
@@ -103,7 +105,7 @@ class CostModel:
                         "Trade on %s exceeds %.1f%% of ADV (%.2f%%). Impact may be underestimated.",
                         date.date(), self.max_adv_fraction * 100,
                         trade_value / adv * 100)
-                return max(impact, cost_pct)
+                return cost_pct + impact
             return cost_pct
         return cost_pct
 

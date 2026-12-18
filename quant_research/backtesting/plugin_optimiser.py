@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import itertools
 import logging
 import numpy as np
 import pandas as pd
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from ..core.plugin_base import StrategyPlugin
 from ..core.schema_types import ParamDef
 from ..analytics.engine import AnalyticsEngine
 from .plugin_runner import PluginBacktestRunner

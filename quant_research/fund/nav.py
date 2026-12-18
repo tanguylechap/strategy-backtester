@@ -1,6 +1,5 @@
 """NAV Calculator for fund-level NAV computation."""
 import logging
-import numpy as np
 import pandas as pd
 from typing import Dict, Optional
 from dataclasses import dataclass

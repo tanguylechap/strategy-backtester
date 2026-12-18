@@ -1,6 +1,7 @@
 """ui/widgets.py — Widget construction (no I/O, no runners). — split from ui/notebook.py (Phase 2)."""
 import logging
 from datetime import datetime, timedelta
+import pandas as pd
 from typing import Dict, List
 
 logger = logging.getLogger(__name__)
@@ -21,7 +22,6 @@ from ..plugins.strategies.legacy_adapter import (
     MLAlphaAdapter, RankingAlphaAdapter,
 )
 from .schema_ui import plugin_ui
-from .visibility import VisibilityRuleEngine
 
 
 
@@ -89,17 +89,17 @@ class WidgetsMixin:
         # ── Costs & rates ─────────────────────────────────────────────
         self.commission_input = widgets.FloatText(
             value=0.001, step=0.0001,
-            description='Commission:',
+            description='Commission (fraction):',
             style={'description_width': '130px'}, layout=Layout(width='280px'))
 
         self.slippage_input = widgets.FloatText(
             value=0.001, step=0.0001,
-            description='Slippage:',
+            description='Slippage (fraction):',
             style={'description_width': '130px'}, layout=Layout(width='280px'))
 
         self.leverage_cost_input = widgets.FloatText(
-            value=0.015, step=0.001,
-            description='Leverage cost (daily %):',
+            value=1.5, step=0.1,
+            description='Leverage cost (annual %):',
             style={'description_width': '130px'}, layout=Layout(width='280px'))
 
         self.rf_rate_input = widgets.FloatText(
@@ -118,7 +118,7 @@ class WidgetsMixin:
             style={'description_width': '130px'}, layout=Layout(width='280px'))
 
         self.max_return_cap = widgets.FloatSlider(
-            value=500.0, min=0.0, max=1000.0, step=10.0,
+            value=50.0, min=0.0, max=1000.0, step=10.0,
             description='Max daily return %:',
             style={'description_width': '130px'}, layout=Layout(width='280px'),
             continuous_update=False
@@ -235,8 +235,8 @@ class WidgetsMixin:
 
         # ── ML Alpha ──────────────────────────────────────────────────
         self.ml_checkbox = widgets.Checkbox(
-            value=False,
-            description='🤖 Enable ML Alpha Generator',
+            value=True,
+            description='🤖 Show ML settings',
             style={'description_width': 'initial'},
             layout=Layout(width='300px'))
         self._ml_strategy_touched = False
@@ -514,7 +514,7 @@ class WidgetsMixin:
             layout=Layout(width='350px'))
 
         self.sector_neutral = widgets.Checkbox(
-            value=True,
+            value=False,
             description='🏭 Sector neutralization (Ranking Alpha)',
             style={'description_width': 'initial'},
             layout=Layout(width='350px'))
@@ -542,12 +542,6 @@ class WidgetsMixin:
             description='Exit threshold:',
             continuous_update=False,
             style={'description_width': '120px'}, layout=Layout(width='350px'))
-
-        self.use_expanding_window = widgets.Checkbox(
-            value=False,
-            description='📈 Expanding training window (more data)',
-            style={'description_width': 'initial'},
-            layout=Layout(width='350px'))
 
         self.ml_feat_importance_btn = widgets.Button(
             description='📊 Feature Importance',
@@ -605,12 +599,9 @@ class WidgetsMixin:
             self.state_min_hold,
             self.state_entry_threshold,
             self.state_exit_threshold,
-            self.use_expanding_window,
             self.ml_feat_importance_btn,
             self.ml_feat_importance_output,
             self.ml_target_vol,
-            self.ml_rolling_sharpe_btn,
-            self.ml_rolling_sharpe_output,
         ], layout=Layout(display='none'))
 
         self.ml_box.children = list(self.ml_box.children) + [
@@ -624,7 +615,10 @@ class WidgetsMixin:
             self.ensemble_diversity_force,
             self.ensemble_diagnostics_btn,
             self.ensemble_diagnostics_output,
-            widgets.HTML('<hr style="margin:12px 0"><h3>🛡️ Risk Management</h3>'),
+        ]
+
+        self.risk_box = VBox([
+            widgets.HTML('<h3>🛡️ Risk Management</h3>'),
             self.use_trailing_stop,
             self.trailing_stop_pct,
             self.trailing_stop_info,
@@ -632,7 +626,11 @@ class WidgetsMixin:
             self.sizing_target_vol,
             self.sizing_dd_sensitivity,
             self.sizing_info,
-        ]
+            self.max_drawdown_kill,
+            self.max_drawdown_kill_info,
+            self.ml_rolling_sharpe_btn,
+            self.ml_rolling_sharpe_output,
+        ])
 
         def _toggle_ensemble_config(change=None):
             visible = self.use_ensemble.value
@@ -726,20 +724,6 @@ class WidgetsMixin:
         self.ls_max_weight = widgets.FloatText(
             value=0.2, step=0.05, description='Max weight:',
             style={'description_width': '130px'}, layout=Layout(width='280px'))
-        self.optimize_weights = widgets.Checkbox(
-            value=False, description='Optimize weights',
-            style={'description_width': 'initial'}, layout=Layout(width='280px'))
-        self.optimization_objective = widgets.Dropdown(
-            options=['sharpe', 'min_variance'],
-            value='sharpe',
-            description='Objective:',
-            style={'description_width': '120px'},
-            layout=Layout(width='280px'))
-        self.cov_window = widgets.IntSlider(
-            value=60, min=20, max=252, step=10,
-            description='Cov window:', style={'description_width': '120px'},
-            layout=Layout(width='280px'))
-
         self.beta_neutral = widgets.Checkbox(
             value=False,
             description='🎯 Target Beta Neutrality',
@@ -762,8 +746,7 @@ class WidgetsMixin:
             self.top_pct,
             self.ls_rebalance_freq,
             self.weighting, self.stability_filter, self.min_weight_change,
-            self.ls_max_weight, self.optimize_weights, self.optimization_objective,
-            self.cov_window, self.beta_neutral
+            self.ls_max_weight, self.beta_neutral
         ])
 
         self.use_orchestrator = widgets.Checkbox(
@@ -830,6 +813,11 @@ class WidgetsMixin:
             description='📊 Risk Attribution', button_style='info',
             layout=Layout(width='200px', height='38px'))
         self.risk_btn.on_click(self.run_risk_attribution)
+        self.validation_btn = widgets.Button(
+            description='🧪 Validate Strategy', button_style='info',
+            layout=Layout(width='200px', height='38px'))
+        self.validation_btn.on_click(self.run_validation)
+        self.validation_output = widgets.Output()
 
         self.opt_checkbox = widgets.Checkbox(
             value=False, description='Enable Parameter Optimisation',
@@ -838,26 +826,26 @@ class WidgetsMixin:
             options=['Sharpe Ratio', 'CAGR', 'Calmar Ratio', 'Sortino Ratio', 'Win Rate'],
             value='Sharpe Ratio', description='Optimise for:',
             style={'description_width': '120px'}, layout=Layout(width='300px'))
-        self.param1_min = widgets.IntText(value=5, description='P1 min:', layout=Layout(width='130px'))
-        self.param1_max = widgets.IntText(value=50, description='max:', layout=Layout(width='130px'))
-        self.param1_step = widgets.IntText(value=5, description='step:', layout=Layout(width='130px'))
-        self.param2_min = widgets.IntText(value=10, description='P2 min:', layout=Layout(width='130px'))
-        self.param2_max = widgets.IntText(value=200, description='max:', layout=Layout(width='130px'))
-        self.param2_step = widgets.IntText(value=10, description='step:', layout=Layout(width='130px'))
-        self.param3_min = widgets.IntText(value=70, description='P3 min:', layout=Layout(width='130px'))
-        self.param3_max = widgets.IntText(value=90, description='max:', layout=Layout(width='130px'))
-        self.param3_step = widgets.IntText(value=5, description='step:', layout=Layout(width='130px'))
+        self.param1_min = widgets.FloatText(value=5, description='P1 min:', layout=Layout(width='130px'))
+        self.param1_max = widgets.FloatText(value=50, description='max:', layout=Layout(width='130px'))
+        self.param1_step = widgets.FloatText(value=5, description='step:', layout=Layout(width='130px'))
+        self.param2_min = widgets.FloatText(value=10, description='P2 min:', layout=Layout(width='130px'))
+        self.param2_max = widgets.FloatText(value=200, description='max:', layout=Layout(width='130px'))
+        self.param2_step = widgets.FloatText(value=10, description='step:', layout=Layout(width='130px'))
+        self.param3_min = widgets.FloatText(value=70, description='P3 min:', layout=Layout(width='130px'))
+        self.param3_max = widgets.FloatText(value=90, description='max:', layout=Layout(width='130px'))
+        self.param3_step = widgets.FloatText(value=5, description='step:', layout=Layout(width='130px'))
         self.param3_range_box = VBox([
             widgets.HTML('<b>Parameter 3 range:</b>'),
             HBox([self.param3_min, self.param3_max, self.param3_step])
         ])
         self.opt_universe_checkbox = widgets.Checkbox(
             value=False,
-            description='🌍 Optimiser sur tout l\'univers (portefeuille)',
+            description='🌍 Optimise entire universe (portfolio)',
             style={'description_width': 'initial'},
             layout=Layout(width='300px'))
         self.opt_universe_info = widgets.HTML(
-            value='<span style="color:#9ca3af; font-size:0.9em;">ℹ️ Teste chaque combinaison sur tous les tickers et calcule la métrique du portefeuille équipondéré</span>',
+            value='<span style="color:#9ca3af; font-size:0.9em;">ℹ️ Tests each combination across all tickers and scores the equal-weight portfolio</span>',
             layout=Layout(width='400px'))
 
         self.opt_ticker_dropdown = widgets.Dropdown(
@@ -893,6 +881,8 @@ class WidgetsMixin:
         def _toggle_universe_opt(change=None):
             multi_mode = self.mode_toggle.value == 'Multi'
             opt_enabled = self.opt_checkbox.value
+            if not multi_mode:
+                self.opt_universe_checkbox.value = False
             visible = multi_mode and opt_enabled
             self.opt_universe_checkbox.layout.display = '' if visible else 'none'
             self.opt_universe_info.layout.display = '' if visible else 'none'
@@ -1057,7 +1047,6 @@ class WidgetsMixin:
         # calls update_parameters → _build_plugin_ui.
         self.plugin_params_box = VBox([])
         self._build_plugin_ui()
-        self._restore_plugin_state()
 
         def _toggle_orch(change=None):
             self.orchestrator_box.layout.display = '' if self.use_orchestrator.value else 'none'
@@ -1114,6 +1103,18 @@ class WidgetsMixin:
 
         def _save_state(_btn):
             state = self._state_manager.save_state()
+            for attr, widget in vars(self).items():
+                if attr.startswith('_') or not hasattr(widget, 'value'):
+                    continue
+                val = widget.value
+                if isinstance(val, (int, float, bool, str)):
+                    state[attr] = val
+                elif isinstance(val, (list, tuple)):
+                    state[attr] = list(val)
+                elif val is None:
+                    state[attr] = None
+                elif hasattr(val, 'strftime'):
+                    state[attr] = val.strftime('%Y-%m-%d')
             if self._plugin_widgets:
                 for name, w in self._plugin_widgets.items():
                     if hasattr(w, 'value'):
@@ -1141,6 +1142,17 @@ class WidgetsMixin:
                 if key.startswith('_plugin_'):
                     plugin_state[key.replace('_plugin_', '')] = state.pop(key)
             self._state_manager.load_state(state)
+            for attr, val in state.items():
+                widget = getattr(self, attr, None)
+                if widget is None or not hasattr(widget, 'value'):
+                    continue
+                try:
+                    if hasattr(widget.value, 'year') and isinstance(val, str):
+                        widget.value = pd.to_datetime(val).date()
+                    else:
+                        widget.value = val
+                except Exception:
+                    pass
             if plugin_state and self._plugin_widgets:
                 for name, val in plugin_state.items():
                     w = self._plugin_widgets.get(name)
@@ -1156,6 +1168,11 @@ class WidgetsMixin:
 
         self.update_parameters({'new': self.strategy_select.value})
 
+        self.legacy_params_box = VBox([
+            HBox([VBox([self.param1_label, self.param1])]),
+            HBox([VBox([self.param2_label, self.param2])]),
+            self.param3_box,
+        ])
         self.controls = VBox([
             widgets.HTML('<div class="widget-container">'),
             widgets.HTML('<h3>📈 Data & Dates</h3>'),
@@ -1180,14 +1197,12 @@ class WidgetsMixin:
             self.orchestrator_box,
             self.ls_params_box,
             self.rebalance_freq,
-            VBox([
-                HBox([VBox([self.param1_label, self.param1])]),
-                HBox([VBox([self.param2_label, self.param2])]),
-                self.param3_box,
-            ]),
+            self.legacy_params_box,
 
             # Auto-generated plugin params (populated by _build_plugin_ui)
             self.plugin_params_box,
+
+            self.risk_box,
 
             widgets.HTML('<h3>📊 Indicators</h3>'),
             self.indicators_select,
@@ -1206,6 +1221,8 @@ class WidgetsMixin:
             self.multiplier_box,
             HBox([self.opt_metric_mult, self.mult_grid_input]),
             HBox([self.optimize_mult_btn, self.robustness_btn, self.risk_btn]),
+            self.validation_btn,
+            self.validation_output,
             self.ticker_view_dropdown,
             accordion,
 
@@ -1240,8 +1257,31 @@ class WidgetsMixin:
     # =====================================================================
     #  PARAMETER HELPERS
     # =====================================================================
+    def _apply_opt_range_defaults(self, strategy):
+        defaults = {
+            'Moving Average Crossover': ((5, 50, 5), (10, 200, 10), None),
+            'RSI Strategy': ((5, 50, 5), (10, 40, 5), (50, 90, 5)),
+            'MACD Crossover': ((5, 30, 5), (10, 60, 10), (5, 15, 1)),
+            'Mean Reversion (BB)': ((5, 100, 5), (0.5, 4.0, 0.5), None),
+            'Momentum': ((5, 50, 5), (1, 20, 1), None),
+        }
+        if getattr(self, '_opt_ranges_strategy', None) == strategy:
+            return
+        self._opt_ranges_strategy = strategy
+        if strategy not in defaults:
+            return
+        ranges = defaults[strategy]
+        for prefix, vals in zip(('param1', 'param2', 'param3'), ranges):
+            if vals is None:
+                continue
+            lo, hi, step = vals
+            getattr(self, f'{prefix}_min').value = lo
+            getattr(self, f'{prefix}_max').value = hi
+            getattr(self, f'{prefix}_step').value = step
+
     def update_parameters(self, change):
         strategy = (change['new'] if isinstance(change, dict) and 'new' in change else self.strategy_select.value)
+        self._apply_opt_range_defaults(strategy)
         self.param1.disabled = False
         self.param2.disabled = False
         self.param1.layout.display = ''
@@ -1328,9 +1368,6 @@ class WidgetsMixin:
             self.param1.layout.display = 'none'
             self.param2.layout.display = 'none'
             self.param3_box.layout.display = 'none'
-            if not self._ml_strategy_touched:
-                self.ml_checkbox.value = True
-                self._ml_strategy_touched = True
             self.ml_box.layout.display = '' if self.ml_checkbox.value else 'none'
         else:
             self.param1_label.value = 'Parameter 1:'
@@ -1386,6 +1423,17 @@ class WidgetsMixin:
             self.plugin_params_box.children = []
             return
         strategy = self.strategy_select.value
+        if (getattr(self, '_plugin_ui_strategy', None) == strategy
+                and self._plugin_widgets):
+            return
+        if not hasattr(self, '_plugin_state_cache'):
+            self._plugin_state_cache = {}
+        prev_strategy = getattr(self, '_plugin_ui_strategy', None)
+        if prev_strategy and self._plugin_widgets:
+            self._plugin_state_cache[prev_strategy] = {
+                name: w.value for name, w in self._plugin_widgets.items()
+                if hasattr(w, 'value')
+            }
         internal_name = None
         from ..strategies.registry import StrategyType
         for s in StrategyType:
@@ -1398,7 +1446,9 @@ class WidgetsMixin:
             return
         plugin = cls()
         self._plugin_widgets = {}
-        self._visibility_engine = None
+        self._plugin_ui_strategy = strategy
+        if hasattr(self, 'legacy_params_box'):
+            self.legacy_params_box.layout.display = 'none'
 
         if not plugin.params_schema and not plugin.actions_schema and not plugin.sections_schema:
             self.plugin_params_box.children = []
@@ -1406,16 +1456,26 @@ class WidgetsMixin:
             return
 
         widgets_dict = plugin_ui(plugin)
+        saved_state = self._plugin_state_cache.get(strategy, {})
+        skip_names = {'cost_pct'}
+        if strategy == 'Long-Short Portfolio':
+            skip_names |= {
+                'rebalance_freq', 'top_pct', 'weighting',
+                'stability_filter', 'ls_max_weight', 'beta_neutral',
+            }
         children = []
         for name, w in widgets_dict.items():
+            if name in skip_names:
+                continue
+            if name in saved_state:
+                try:
+                    w.value = saved_state[name]
+                except Exception:
+                    pass
             self._plugin_widgets[name] = w
             if hasattr(w, 'layout'):
                 w.layout.margin = '2px 0'
             children.append(w)
-
-        if plugin.visibility_rules:
-            self._visibility_engine = VisibilityRuleEngine(widgets_dict)
-            self._visibility_engine.apply_all(plugin.visibility_rules)
 
         self.plugin_params_box.children = children
 
@@ -1462,8 +1522,6 @@ class WidgetsMixin:
             'stability_filter': self.stability_filter.value,
             'min_weight_change': self.min_weight_change.value,
             'ls_max_weight': self.ls_max_weight.value,
-            'optimize_weights': self.optimize_weights.value,
-            'cov_window': self.cov_window.value,
             'use_market_impact': self.use_market_impact.value,
             'market_impact_coef': self.market_impact_coef.value,
             'max_adv_fraction': self.max_adv_fraction.value,
@@ -1473,11 +1531,15 @@ class WidgetsMixin:
             'sizing_target_vol': self.sizing_target_vol.value,
             'sizing_dd_sensitivity': self.sizing_dd_sensitivity.value,
             'beta_neutral': self.beta_neutral.value if hasattr(self, 'beta_neutral') else False,
-            'optimization_objective': self.optimization_objective.value if hasattr(self, 'optimization_objective') else 'sharpe',
         }
-        # Read from auto-UI plugin widgets if available
+        # Read from auto-UI plugin widgets if available. Global cost/rate
+        # controls are authoritative and must not be overwritten by schema
+        # defaults (e.g. each adapter's cost_pct=0.001).
         if self._plugin_widgets:
+            global_keys = {'cost_pct', 'risk_free_rate', 'leverage_cost'}
             for name, w in self._plugin_widgets.items():
+                if name in global_keys or name.startswith('_'):
+                    continue
                 if hasattr(w, 'value'):
                     val = w.value
                     if isinstance(val, (int, float, bool, str)):
@@ -1510,7 +1572,7 @@ class WidgetsMixin:
         mults = {}
         if not hasattr(self, 'regime_checkbox') or not self.regime_checkbox.value:
             return mults
-        method = self.regime_method.value
+        method = getattr(self, '_effective_regime_method', None) or self.regime_method.value
         if method == 'volatility':
             names = ['Low Vol', 'High Vol']
         elif method == 'trend':

@@ -31,7 +31,6 @@ def test_config_kwargs_round_trip():
     cfg.ml.model_type = "lgb"
     cfg.ml.n_estimators = 42
     cfg.ensemble.weighting = "equal"
-    cfg.walk_forward.use_expanding_window = True
     cfg.ranking.loss_type = "pearson"
     cfg.state_machine.use_state_machine = True
     cfg.rebalance.rebalance_freq = "ME"

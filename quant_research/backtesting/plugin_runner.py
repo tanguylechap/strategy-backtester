@@ -16,9 +16,10 @@ class PluginBacktestRunner(BacktestRunner):
     def __init__(self, registry: Optional[PluginRegistry] = None):
         if registry is None:
             registry = get_registry()
-            if not registry.list_strategies():
-                from ..plugins.loader import discover_plugins
-                discover_plugins(registry)
+        if not getattr(registry, '_plugins_discovered', False):
+            from ..plugins.loader import discover_plugins
+            discover_plugins(registry)
+            registry._plugins_discovered = True
         self.registry = registry
         super().__init__(plugin_registry=self.registry)
 

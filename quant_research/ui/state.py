@@ -2,8 +2,8 @@
 import json
 import logging
 import ipywidgets as widgets
-from typing import Callable, Dict, List, Any, Optional, Tuple
-from IPython.display import display, HTML
+from typing import Callable, Dict, Any, Optional, Tuple
+from IPython.display import HTML
 
 logger = logging.getLogger(__name__)
 

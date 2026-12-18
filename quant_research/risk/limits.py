@@ -14,7 +14,6 @@ class StrategyLimits:
     max_volatility: float = 0.30
     max_var_95: float = -0.05
     max_leverage: float = 1.0
-    max_holding_period_days: int = 365
 
 
 @dataclass
@@ -37,7 +36,6 @@ class FundLimits:
     max_volatility: float = 0.20
     max_var_95: float = -0.03
     max_correlation_with_benchmark: float = 0.80
-    min_liquidity_ratio: float = 0.10
 
 
 @dataclass

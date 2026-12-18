@@ -4,7 +4,7 @@ from enum import Enum
 
 import numpy as np
 import pandas as pd
-from typing import Dict, Any, Optional, List, Callable
+from typing import Dict, Any, Optional, List
 from dataclasses import dataclass, field
 from ..config.constants import TRADING_DAYS
 from .limits import LimitConfig
@@ -19,6 +19,7 @@ class RiskGateResult:
     value: float
     threshold: float
     message: str = ""
+    severity: str = "warning"
     details: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -28,6 +29,7 @@ class RiskGateResult:
             'value': self.value,
             'threshold': self.threshold,
             'message': self.message,
+            'severity': self.severity,
             'details': self.details,
         }
 
@@ -35,10 +37,12 @@ class RiskGateResult:
 class RiskGate:
     """Base class for a composable risk gate."""
 
-    def __init__(self, name: str, threshold: float, enabled: bool = True):
+    def __init__(self, name: str, threshold: float, enabled: bool = True,
+                 critical: bool = False):
         self.name = name
         self.threshold = threshold
         self.enabled = enabled
+        self.critical = critical
 
     def check(self, returns: pd.Series, weights: Optional[pd.DataFrame] = None,
               **kwargs) -> RiskGateResult:
@@ -72,14 +76,19 @@ class RiskGate:
             return RiskGateResult(
                 gate=self.name, passed=True, value=0.0,
                 threshold=self.threshold, message="Gate disabled")
-        return self.check(returns, weights=weights, **kwargs)
+        result = self.check(returns, weights=weights, **kwargs)
+        if not result.passed and "fail closed" in result.message.lower():
+            result.severity = "critical"
+        elif not result.passed and self.critical:
+            result.severity = "critical"
+        return result
 
 
 class VaRGate(RiskGate):
     """Value-at-Risk at the given confidence level (e.g. 0.05 for 95% VaR)."""
 
     def __init__(self, confidence: float = 0.05, threshold: float = -0.05, enabled: bool = True):
-        super().__init__(name='VaR', threshold=threshold, enabled=enabled)
+        super().__init__(name='VaR', threshold=threshold, enabled=enabled, critical=True)
         self.confidence = confidence
 
     def check(self, returns: pd.Series, weights: Optional[pd.DataFrame] = None,
@@ -104,7 +113,7 @@ class CVaRGate(RiskGate):
     """Conditional VaR (expected shortfall) at given confidence level."""
 
     def __init__(self, confidence: float = 0.05, threshold: float = -0.10, enabled: bool = True):
-        super().__init__(name='CVaR', threshold=threshold, enabled=enabled)
+        super().__init__(name='CVaR', threshold=threshold, enabled=enabled, critical=True)
         self.confidence = confidence
 
     def check(self, returns: pd.Series, weights: Optional[pd.DataFrame] = None,
@@ -222,7 +231,7 @@ class DrawdownGate(RiskGate):
     """Maximum drawdown threshold."""
 
     def __init__(self, max_drawdown: float = -0.25, enabled: bool = True):
-        super().__init__(name='Drawdown', threshold=max_drawdown, enabled=enabled)
+        super().__init__(name='Drawdown', threshold=max_drawdown, enabled=enabled, critical=True)
 
     def check(self, returns: pd.Series, weights: Optional[pd.DataFrame] = None,
               **kwargs) -> RiskGateResult:
@@ -360,17 +369,15 @@ class RiskGatePipeline:
         if returns is None or len(returns) == 0:
             results.append(RiskGateResult(
                 gate="DataAvailability", passed=False, value=0.0,
-                threshold=1.0, message="No returns — fail closed"))
+                threshold=1.0, message="No returns — fail closed",
+                severity="critical"))
         else:
             for gate in self.gates:
                 results.append(gate(returns, weights=weights,
                                     returns_pivot=returns_pivot, **kwargs))
 
         failed = [r for r in results if not r.passed]
-        critical = [r for r in failed
-                    if r.gate in ("Drawdown", "VaR", "CVaR")
-                    or "fail closed" in r.message
-                    or "Insufficient data" in r.message]
+        critical = [r for r in failed if r.severity == "critical"]
         if critical:
             names = ", ".join(r.gate for r in critical)
             return PreTradeResult(

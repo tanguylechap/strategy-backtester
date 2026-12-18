@@ -36,11 +36,11 @@ def test_trade_cost_rate_includes_impact_and_cap():
     # participation = 0.1 -> impact = 0.1 * sqrt(0.1) = 0.031622...
     assert cm.trade_cost_rate(data, dates[0], 100_000.0,
                               use_market_impact=True) == pytest.approx(
-        0.1 * np.sqrt(0.1))
+        0.001 + 0.1 * np.sqrt(0.1))
     # Participation capped at 0.20 -> impact = 0.1*sqrt(0.2) = 0.04472...
     assert cm.trade_cost_rate(data, dates[0], 10_000_000.0,
                               use_market_impact=True) == pytest.approx(
-        0.1 * np.sqrt(0.2))
+        0.001 + 0.1 * np.sqrt(0.2))
     # No ADV column -> base cost.
     assert cm.trade_cost_rate(pd.DataFrame({"Close": [1.0]}, index=dates[:1]),
                               dates[0], 100_000.0,
@@ -50,10 +50,10 @@ def test_trade_cost_rate_includes_impact_and_cap():
 def test_trade_cost_rate_impact_floor_and_missing_date():
     dates = pd.date_range("2024-01-01", periods=5, freq="B")
     data = pd.DataFrame({"ADV_dollar": 1_000_000.0}, index=dates)
-    # Tiny trade: impact below base cost -> floor at cost_pct.
+    # Tiny trade: commission + small impact remain additive.
     cm = CostModel.from_cost_pct(0.002, impact_coef=0.1)
     assert cm.trade_cost_rate(data, dates[0], 1.0,
-                              use_market_impact=True) == pytest.approx(0.002)
+                              use_market_impact=True) == pytest.approx(0.0021)
     # Missing date -> base cost.
     assert cm.trade_cost_rate(data, pd.Timestamp("2030-01-01"), 100_000.0,
                               use_market_impact=True) == pytest.approx(0.002)

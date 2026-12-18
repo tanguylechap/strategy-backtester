@@ -1,7 +1,5 @@
 """Shared walk‑forward index generator and validation utilities."""
 import logging
-import pandas as pd
-from typing import Generator, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +53,14 @@ def walk_forward_split(dates,
             f"(train_window={train_window}). Increase train_window or reduce "
             f"purge_window.")
 
+    if test_window <= 0:
+        raise ValueError("test_window must be positive")
+    if train_window <= 0:
+        raise ValueError("train_window must be positive")
+    if purge_window < 0:
+        raise ValueError("purge_window must be non-negative")
+    if embargo_window < 0:
+        raise ValueError("embargo_window must be non-negative")
     if embargo_window >= test_window:
         raise ValueError(
             f"embargo_window ({embargo_window}) must be < test_window "
@@ -69,7 +75,9 @@ def walk_forward_split(dates,
     while start + train_window + test_window <= n_dates:
         train_end = start + train_window
         embargo_end = min(train_end + embargo_window, n_dates)
-        test_end = min(train_end + test_window, n_dates)
+        # Keep the requested test length; only the final window may be
+        # truncated by the end of the dataset.
+        test_end = min(embargo_end + test_window, n_dates)
 
         train_dates = dates[start:train_end - purge_window]
         test_dates = dates[embargo_end:test_end]

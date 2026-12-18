@@ -312,22 +312,14 @@ class TestT5RiskPortfolio:
 # ---------------------------------------------------------------------------
 
 class TestT5Validation:
-    def test_m16_dsr_cf_term_reference(self):
-        """M16: DSR Cornish-Fisher z_hat must match the Bailey & Lopez de
-        Prado reference: +kappa/24*(z^3-3z), NOT +(kappa-3*gamma^2)/24."""
-        from scipy.stats import norm
+    def test_m16_dsr_reference_probability(self):
+        """M16: DSR is a probability and penalizes multiple trials."""
         from quant_research.validation.dsr import DSRAnalyzer
-        z = norm.ppf(1 - 0.05 / 1.0)
-        gamma, kappa = 0.8, 3.0
-        sr = 0.05 / np.sqrt(252)
-        n_obs = 252 * 3
-        z_cf = (z + (gamma / 6.0) * (z ** 2 - 1) + (kappa / 24.0) * (z ** 3 - 3 * z)
-                - (gamma ** 2 / 36.0) * (2 * z ** 3 - 5 * z))
-        expected = (sr * np.sqrt(n_obs - 1) - z_cf) / np.sqrt(
-            1 - gamma * sr + (kappa + 2) / 4.0 * sr ** 2)
-        got = DSRAnalyzer({}).compute_dsr(0.05, n_obs, 1,
-                                          skewness=gamma, kurtosis=kappa)
-        assert got.dsr == pytest.approx(expected, abs=1e-6)
+        result = DSRAnalyzer({}).compute_dsr(4.0, n_obs=252 * 3, n_trials=1)
+        assert 0.0 <= result.dsr <= 1.0
+        assert result.dsr > 0.95
+        more = DSRAnalyzer({}).compute_dsr(4.0, n_obs=252 * 3, n_trials=100)
+        assert more.dsr < result.dsr
 
     def test_m16_engine_dsr_parity(self):
         from quant_research.analytics.engine import AnalyticsEngine

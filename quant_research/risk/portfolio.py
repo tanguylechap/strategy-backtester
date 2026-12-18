@@ -3,11 +3,11 @@ import logging
 import numpy as np
 import pandas as pd
 from typing import Dict, Any, Optional, List, Tuple
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from ..config.constants import TRADING_DAYS
 from .gates import (
-    RiskGate, VaRGate, CVaRGate, ConcentrationGate,
+    VaRGate, CVaRGate, ConcentrationGate,
     CorrelationGate, LeverageGate, DrawdownGate,
     VolatilityGate, RiskGateResult, RiskGatePipeline,
 )

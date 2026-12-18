@@ -1,6 +1,6 @@
 """Polymarket-specific strategies for prediction market trading.
 
-Single-condition arbitrage and crash-recovery mean reversion
+Rolling fair-value mean-reversion and crash-recovery strategies
 for binary outcome markets (e.g. crypto up/down tokens).
 """
 import logging
@@ -12,16 +12,15 @@ from .engine import BaseStrategy, StrategyEngine
 
 logger = logging.getLogger(__name__)
 
-_POLYMARKET_FEE_BPS = 20  # 20 bps per side (standard Polymarket fee)
+_DEFAULT_POLYMARKET_FEE = 0.002
 
 
 class PolymarketArbStrategy(BaseStrategy):
-    """Single-condition arbitrage on Polymarket binary markets.
+    """Rolling fair-value mean reversion on binary prediction markets.
 
-    Detects mispricing by comparing mid-price (from orderbook best bid/ask)
-    against an SMA consensus fair value.  Long when the YES token is
-    undervalued (mid < fair * (1 - threshold)), short when overvalued.
-    Only trades through liquid markets (narrow spread, minimum volume).
+    Compares mid-price against a rolling SMA proxy for fair value and takes
+    long/short signals on deviations, filtered by spread and volume.
+    This is a time-series reversion proxy, not a true complement-parity arb.
     """
 
     def run(self, data: pd.DataFrame, capital: float, **params) -> Dict[str, Any]:
@@ -34,7 +33,8 @@ class PolymarketArbStrategy(BaseStrategy):
         max_spread       = params.get('max_spread', 0.10)
         lookback         = params.get('lookback', 20)
         use_liq_filter   = params.get('use_liquidity_filter', True)
-        cost_pct         = params.get('cost_pct', _POLYMARKET_FEE_BPS / 10000)
+        run_params = dict(params)
+        run_params['cost_pct'] = _resolve_cost_pct(data, params)
 
         price_col = _resolve_price_col(data)
         if price_col is None:
@@ -71,8 +71,8 @@ class PolymarketArbStrategy(BaseStrategy):
 
         gross_returns = (data['Signal'].shift(1) * data['Returns']).fillna(0)
 
-        trades       = StrategyEngine._extract_trades(data, capital, params)
-        net_returns  = StrategyEngine._apply_trade_costs(gross_returns, trades, data, capital, params)
+        trades       = StrategyEngine._extract_trades(data, capital, run_params)
+        net_returns  = StrategyEngine._apply_trade_costs(gross_returns, trades, data, capital, run_params)
         equity_curve = capital * (1 + net_returns).cumprod()
 
         return {
@@ -102,6 +102,8 @@ class PolymarketMeanRevStrategy(BaseStrategy):
         stop_loss       = params.get('stop_loss', 0.10)
         peak_lookback   = params.get('peak_lookback', 30)
         cooldown_days   = params.get('cooldown_days', 5)
+        run_params = dict(params)
+        run_params['cost_pct'] = _resolve_cost_pct(data, params)
 
         price_col = _resolve_price_col(data)
         if price_col is None:
@@ -148,8 +150,8 @@ class PolymarketMeanRevStrategy(BaseStrategy):
 
         gross_returns = (data['Signal'].shift(1) * data['Returns']).fillna(0)
 
-        trades       = StrategyEngine._extract_trades(data, capital, params)
-        net_returns  = StrategyEngine._apply_trade_costs(gross_returns, trades, data, capital, params)
+        trades       = StrategyEngine._extract_trades(data, capital, run_params)
+        net_returns  = StrategyEngine._apply_trade_costs(gross_returns, trades, data, capital, run_params)
         equity_curve = capital * (1 + net_returns).cumprod()
 
         return {
@@ -177,3 +179,12 @@ def _resolve_vol_col(df: pd.DataFrame) -> Optional[str]:
         if col in df.columns:
             return col
     return None
+
+
+def _resolve_cost_pct(df: pd.DataFrame, params: Dict[str, Any]) -> float:
+    """Use the market's metadata fee when available, else caller cost/default."""
+    if params.get('use_market_fee', True) and 'fee_rate_bps' in df.columns:
+        fees = pd.to_numeric(df['fee_rate_bps'], errors='coerce').dropna()
+        if len(fees) > 0:
+            return float(fees.iloc[-1]) / 10000.0
+    return float(params.get('cost_pct', _DEFAULT_POLYMARKET_FEE))

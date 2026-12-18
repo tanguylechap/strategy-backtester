@@ -2,14 +2,13 @@
 import logging
 import numpy as np
 import pandas as pd
-from typing import Dict, List, Optional, Tuple, Any
-from ..data.manager import DataManager
+from typing import Dict, List, Optional, Any
 from ..strategies.engine import StrategyEngine
 from ..strategies.orchestrator import StrategyOrchestrator
 from ..strategies.registry import StrategyType
 from ..analytics.engine import AnalyticsEngine
 from ..alpha.ranking_generator import RankingAlphaGenerator
-from .. import config
+from .. import config as config_module
 from ..config.constants import TRADING_DAYS
 from ..execution.costs import CostModel
 from .config import BacktestConfig
@@ -64,6 +63,7 @@ class BacktestRunner:
             factor_data: Optional[pd.DataFrame] = None,
             composite_signal: Optional[pd.DataFrame] = None,
             cross_asset_data: Dict[str, pd.Series] = None,
+            vix_data: Optional[pd.DataFrame] = None,
             ml_model_type: str = 'xgb',
             ml_n_estimators: int = 100,
             ml_max_depth: int = 5,
@@ -95,11 +95,10 @@ class BacktestRunner:
             state_min_hold: int = 5,
             state_entry_threshold: float = 0.3,
             state_exit_threshold: float = 0.15,
-            use_expanding_window: bool = False,
             target_type: str = 'vol_adj_21d',
             ranking_loss_type: str = 'spearman',
             ranking_score_threshold: float = 0.0,
-            sector_neutral: bool = True,
+            sector_neutral: bool = False,
             rebalance_freq: str = 'W',
             ls_rebalance_freq: str = 'ME',
             use_orchestrator: bool = False,
@@ -133,7 +132,9 @@ class BacktestRunner:
                 capital=capital, params=params, regimes_dict=regimes_dict,
                 benchmark_data=benchmark_data, factor_data=factor_data,
                 composite_signal=composite_signal,
-                cross_asset_data=cross_asset_data, config=config)
+                cross_asset_data=cross_asset_data, vix_data=vix_data,
+                config=config, mode=mode, strategies=strategies,
+                composer_name=composer_name)
 
         params = dict(params or {})
         tickers = tickers or []
@@ -141,6 +142,9 @@ class BacktestRunner:
         regimes_dict = regimes_dict or {}
         cross_asset_data = cross_asset_data or {}
         orchestrator_strategies = orchestrator_strategies or []
+        params.setdefault('risk_free_rate', risk_free_rate)
+        params.setdefault('leverage_cost', leverage_cost)
+        params.setdefault('cost_pct', 0.001)
 
         if mode == 'compose':
             if len(tickers) != 1:
@@ -169,13 +173,13 @@ class BacktestRunner:
                 tickers, data_dict, capital, params,
                 regimes_dict, benchmark_data, composite_signal,
                 mc_checkbox, risk_free_rate, regime_multipliers,
-                leverage_cost)
+                leverage_cost, ls_rebalance_freq, max_drawdown_kill)
 
         # --- Ranking Alpha ---
         if strategy == 'Ranking Alpha':
             if len(tickers) < 2:
                 raise ValueError("Ranking Alpha requires at least 2 tickers.")
-            if not ((config.XGB_AVAILABLE or config.LGB_AVAILABLE) and config.SKLEARN_AVAILABLE):
+            if not ((config_module.XGB_AVAILABLE or config_module.LGB_AVAILABLE) and config_module.SKLEARN_AVAILABLE):
                 raise ValueError("ML libraries not installed.")
 
             tune_params = {}
@@ -199,6 +203,8 @@ class BacktestRunner:
                 ensemble_stability_floor=ensemble_stability_floor,
                 ranking_loss_type=ranking_loss_type,
                 sector_neutral=sector_neutral,
+                purge_window=ml_purge_window,
+                embargo_window=ml_embargo_window,
             )
             last_ml_gen = rank_gen
 
@@ -234,6 +240,8 @@ class BacktestRunner:
                     continue
                 ranks = row_filt.rank()
                 n = len(row_filt)
+                if n < 2:
+                    continue
                 top_n = max(1, int(n * top_pct))
                 long_t = ranks.nlargest(top_n).index
                 short_t = ranks.nsmallest(top_n).index
@@ -329,7 +337,7 @@ class BacktestRunner:
 
         # --- ML Alpha ---
         if strategy == 'ML Alpha':
-            if not ((config.XGB_AVAILABLE or config.LGB_AVAILABLE) and config.SKLEARN_AVAILABLE):
+            if not ((config_module.XGB_AVAILABLE or config_module.LGB_AVAILABLE) and config_module.SKLEARN_AVAILABLE):
                 raise ValueError("ML libraries not installed.")
 
             tune_params = {}
@@ -378,7 +386,7 @@ class BacktestRunner:
                 all_signals = ml_gen.generate_signals_cross_sectional(
                     data_dict,
                     factors=factor_data,
-                    vix=None,
+                    vix=vix_data,
                     cross_asset=cross_asset_data,
                     target_returns_dict=target_returns_dict,
                     train_window=ml_train_window,
@@ -440,7 +448,7 @@ class BacktestRunner:
                     signal = ml_gen.generate_signals(
                         single_data,
                         factors=factor_data,
-                        vix=None,
+                        vix=vix_data,
                         cross_asset=cross_asset_data,
                         target_returns=target_returns,
                         train_window=ml_train_window,
@@ -468,7 +476,6 @@ class BacktestRunner:
             for r in all_raw[1:]:
                 common_idx = common_idx.intersection(r.index)
             aligned_returns = [r.reindex(common_idx, fill_value=0.0) for r in all_raw]
-            aligned_signals = [s.reindex(common_idx, fill_value=0.0) if s is not None else None for s in all_signals]
             
             # Proper portfolio: sum of weighted returns, not mean of returns
             # Each ticker has 1/N capital, so portfolio return = sum(returns)
@@ -532,7 +539,11 @@ class BacktestRunner:
                         factor_data=None,
                         composite_signal=None,
                         cross_asset_data=None,
-                        config: BacktestConfig = None) -> Dict[str, Any]:
+                        vix_data=None,
+                        config: BacktestConfig = None,
+                        mode: str = 'single',
+                        strategies: Optional[List[Dict[str, Any]]] = None,
+                        composer_name: str = 'equal_weight') -> Dict[str, Any]:
         """Run with parameters bundled in a BacktestConfig.
 
         This is the compact alternative to the 70-param ``run()`` method.
@@ -546,6 +557,7 @@ class BacktestRunner:
             regimes_dict=regimes_dict, benchmark_data=benchmark_data,
             factor_data=factor_data, composite_signal=composite_signal,
             cross_asset_data=cross_asset_data,
+            mode=mode, strategies=strategies, composer_name=composer_name,
             **config.to_kwargs(),
         )
 
@@ -572,6 +584,17 @@ class BacktestRunner:
             dispatch,
             regime_multipliers=regime_multipliers,
             leverage_cost=leverage_cost)
+
+    def validate(self, strategy: str, ticker: str, data,
+                 params: Optional[Dict[str, Any]] = None,
+                 benchmark_returns: Optional[pd.Series] = None,
+                 validation_config: Optional[Dict[str, Any]] = None):
+        """Run built-in strategy validation on one ticker's data."""
+        from ..validation.runner import ValidationRunner
+        runner = ValidationRunner(validation_config)
+        return runner.validate_builtin(
+            strategy, data, params=params,
+            benchmark_returns=benchmark_returns)
 
     def _merge_plugin_config(self, strategy: str, plugin: Any,
                              caller_params: Dict[str, Any]) -> Dict[str, Any]:
@@ -636,8 +659,9 @@ class BacktestRunner:
                                        window_type, mc_checkbox, rf_rate, leverage_cost,
                                        regime_multipliers, max_drawdown_kill: float = 0.0):
         """Full orchestrator walk‑forward logic."""
-        # Inject composite signal if needed
+        # Inject composite signal into copies (runner must stay stateless).
         if composite_signal is not None:
+            data_dict = {k: v.copy() for k, v in data_dict.items()}
             for t in tickers:
                 if t in data_dict:
                     data_dict[t] = self._inject_composite_signal(data_dict[t], t, composite_signal)
@@ -677,7 +701,6 @@ class BacktestRunner:
         embargo_days = params.get('embargo_days', 5)
         composite_parts = []
         weights_history = []
-        total_steps = sum(1 for _ in walk_forward_split(dates, lookback, rebalance_freq, purge_days, embargo_days))
         for step, (train_dates, test_dates) in enumerate(walk_forward_split(dates, lookback, rebalance_freq, purge_days, embargo_days)):
             train = strat_returns.loc[train_dates]
             test = strat_returns.loc[test_dates]
@@ -759,9 +782,13 @@ class BacktestRunner:
     def _run_long_short(self, tickers, data_dict, capital, params,
                         regimes_dict, benchmark_data, composite_signal,
                         mc_checkbox, rf_rate, regime_multipliers,
-                        leverage_cost):
+                        leverage_cost, ls_rebalance_freq='ME',
+                        max_drawdown_kill: float = 0.0):
         """Long-short portfolio with regime multipliers applied."""
         params = dict(params)
+        params.setdefault('rebalance_freq', ls_rebalance_freq)
+        params.setdefault('risk_free_rate', rf_rate)
+        params.setdefault('leverage_cost', leverage_cost)
         metrics_cost_pct = params.get('cost_pct', 0.0)
         plugin = None
         if self._plugin_registry is not None:
@@ -776,6 +803,7 @@ class BacktestRunner:
         elif composite_signal is None:
             raise ValueError("Composite signal required for Long-Short Portfolio.")
         if composite_signal is not None:
+            data_dict = {k: v.copy() for k, v in data_dict.items()}
             for t in tickers:
                 if t in data_dict:
                     data_dict[t] = self._inject_composite_signal(
@@ -786,7 +814,6 @@ class BacktestRunner:
         params['multipliers'] = regime_multipliers if regime_multipliers else {}
         params['benchmark_returns'] = _extract_benchmark_returns(benchmark_data)
         params['beta_neutral'] = params.get('beta_neutral', False)
-        params['optimization_objective'] = params.get('optimization_objective', 'sharpe')
 
         if plugin is not None:
             res = plugin.run(data_dict, capital, **params)
@@ -795,6 +822,24 @@ class BacktestRunner:
                 'Long-Short Portfolio', data_dict, capital, **params)
         if not res:
             raise ValueError("Long-Short Portfolio strategy failed.")
+
+        res = dict(res)
+        if leverage_cost > 0 and isinstance(res.get('signals'), pd.DataFrame):
+            sig = res['signals']
+            if 'Signal' not in sig.columns:
+                gross = sig.select_dtypes(include='number').abs().sum(axis=1)
+                gross = gross.reindex(res['returns'].index).fillna(0.0)
+                charge = (leverage_cost / TRADING_DAYS) * (gross - 1.0).clip(lower=0.0)
+                res['returns'] = res['returns'] - charge
+                res['equity_curve'] = capital * (1 + res['returns']).cumprod()
+        raw_returns = res.get('raw_returns', res['returns']).copy()
+        if max_drawdown_kill > 0:
+            res['returns'] = self._apply_drawdown_kill(
+                res['returns'], max_drawdown_kill)
+            raw_returns = self._apply_drawdown_kill(
+                raw_returns, max_drawdown_kill)
+            res['raw_returns'] = raw_returns
+            res['equity_curve'] = capital * (1 + res['returns']).cumprod()
 
         bench_ret = _extract_benchmark_returns(benchmark_data)
         metrics = AnalyticsEngine.calculate_metrics(
@@ -808,7 +853,7 @@ class BacktestRunner:
         }
         return BacktestResult.from_legacy({
             'results_dict': results_dict,
-            'raw_returns': res.get('raw_returns', res['returns']),
+            'raw_returns': raw_returns,
         })
 
     def _run_strategy_portfolio(self, strategy_name, data_dict, capital, params,
@@ -922,7 +967,7 @@ class BacktestRunner:
         ret = df[price_col].pct_change().fillna(0)
         gross_ret = pos * ret
         net_ret = CostModel.from_cost_pct(cost_pct).net_returns(
-            gross_ret, pos.diff().abs())
+            gross_ret, pos.diff().fillna(0.0).abs())
         eq = capital * (1 + net_ret).cumprod()
 
         metrics = AnalyticsEngine.calculate_metrics(

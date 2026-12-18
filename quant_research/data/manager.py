@@ -1,17 +1,15 @@
 """Data fetching, caching, indicator addition, and validation."""
 import os
-import sys
+import time
 import hashlib
-import json
-import traceback
+import importlib.util
 import logging
 import numpy as np
 import pandas as pd
 import yfinance as yf
-from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Tuple, Any
+from datetime import datetime
+from typing import Dict, List, Optional
 
-from .. import config
 from .features import FeatureEngineer
 
 CACHE_VERSION = 1
@@ -47,10 +45,27 @@ class DataManager:
     so existing code continues to work unchanged.
     """
 
-    def __init__(self, cache_dir: str = "cache"):
+    def __init__(self, cache_dir: Optional[str] = "cache",
+                 cache_ttl_seconds: float = 86400.0):
+        cache_dir = cache_dir or "cache"
         if not os.path.isabs(cache_dir):
             cache_dir = os.path.abspath(cache_dir)
         self.cache_dir = cache_dir
+        self.cache_ttl_seconds = cache_ttl_seconds
+        has_parquet = (importlib.util.find_spec("pyarrow") is not None
+                       or importlib.util.find_spec("fastparquet") is not None)
+        self._cache_ext = ".parquet" if has_parquet else ".pkl"
+
+    def _read_cache(self, path: str) -> pd.DataFrame:
+        if path.endswith(".parquet"):
+            return pd.read_parquet(path)
+        return pd.read_pickle(path)
+
+    def _write_cache(self, df: pd.DataFrame, path: str) -> None:
+        if path.endswith(".parquet"):
+            df.to_parquet(path)
+        else:
+            df.to_pickle(path)
 
     # ---- Cache path helper ----
     def _get_cache_path(self, ticker: str, start_date: str, end_date: str,
@@ -59,16 +74,8 @@ class DataManager:
         safe_ticker = ticker.replace('/', '_').replace('\\', '_')
         param_str = f"{CACHE_VERSION}_{max_return_cap}_{is_index}"
         param_tag = hashlib.md5(param_str.encode()).hexdigest()[:8]
-        filename = f"{safe_ticker}_{start_date}_{end_date}_{param_tag}.parquet"
-        cache_path = os.path.join(self.cache_dir, filename)
-        # Clean up orphaned .pkl from pickle→Parquet migration
-        old_pkl = cache_path.replace('.parquet', '.pkl')
-        if os.path.isfile(old_pkl):
-            try:
-                os.remove(old_pkl)
-            except OSError:
-                pass
-        return cache_path
+        filename = f"{safe_ticker}_{start_date}_{end_date}_{param_tag}{self._cache_ext}"
+        return os.path.join(self.cache_dir, filename)
 
     # =================================================================
     #  GENERIC FETCH – used by all three public fetch methods
@@ -110,9 +117,14 @@ class DataManager:
                                               max_return_cap, is_index)
             if os.path.exists(cache_path):
                 try:
-                    df = pd.read_parquet(cache_path)
+                    if (self.cache_ttl_seconds and self.cache_ttl_seconds > 0
+                            and time.time() - os.path.getmtime(cache_path) > self.cache_ttl_seconds):
+                        raise RuntimeError("cache entry expired")
+                    df = self._read_cache(cache_path)
                     # Validate cached data
-                    required_cols = {'Adj Close', 'Volume', 'Returns', 'Log_Returns', 'Dollar_Volume', 'ADV_dollar'}
+                    required_cols = {'Open', 'High', 'Low', 'Close', 'Volume',
+                                     'Adj Close', 'Returns', 'Log_Returns',
+                                     'Dollar_Volume', 'ADV_dollar'}
                     if not required_cols.issubset(df.columns):
                         if verbose:
                             logger.warning("Cache schema mismatch for %s: missing %s. Re-downloading.", ticker, required_cols - set(df.columns))
@@ -171,6 +183,10 @@ class DataManager:
                 logger.error("No 'Close' column for %s. Columns: %s", ticker, list(df.columns))
                 raise DataFetchError(f"No 'Close' column for {ticker}")
 
+        # Drop zero-volume non-trading rows before deriving returns/ADV so
+        # rolling windows and returns never include rows that will be removed.
+        df = self._drop_zero_volume(df, ticker, verbose)
+
         # 5. Returns
         df['Returns'] = df['Adj Close'].pct_change()
         df['Log_Returns'] = np.log(df['Adj Close'] / df['Adj Close'].shift(1))
@@ -183,7 +199,8 @@ class DataManager:
             df['ADV_dollar'] = np.nan
         else:
             if 'Volume' in df.columns:
-                df['Dollar_Volume'] = df['Volume'] * df['Adj Close']
+                price_for_dollar_volume = df['Close'] if 'Close' in df.columns else df['Adj Close']
+                df['Dollar_Volume'] = df['Volume'] * price_for_dollar_volume
                 # Shift(1): today's full-day volume is not known until the
                 # close; ADV must be computable at market open point-in-time.
                 df['ADV_dollar'] = df['Dollar_Volume'].rolling(
@@ -198,7 +215,7 @@ class DataManager:
         # 8. Cache the result
         if use_cache and not df.empty:
             try:
-                df.to_parquet(cache_path)
+                self._write_cache(df, cache_path)
                 if verbose:
                     logger.info("Cached %s (%d trading days)", ticker, len(df))
             except Exception as e:
@@ -237,7 +254,7 @@ class DataManager:
         try:
             from pandas_datareader import DataReader
             from pandas_datareader._utils import RemoteDataError
-        except ImportError as e:
+        except ImportError:
             logger.warning("pandas_datareader not installed. Run: pip install pandas-datareader")
             logger.warning("Factor analysis (risk attribution, factor exposures) will be unavailable.")
             return pd.DataFrame()
@@ -300,7 +317,7 @@ class DataManager:
         cache_path = self._get_intraday_cache_path(ticker, interval, period)
         if os.path.exists(cache_path):
             try:
-                df = pd.read_parquet(cache_path)
+                df = self._read_cache(cache_path)
                 logger.info("Loaded %s intraday from cache (%d rows)", ticker, len(df))
                 return df
             except Exception as e:
@@ -314,7 +331,7 @@ class DataManager:
                 return pd.DataFrame()
             if df.index.tz is not None:
                 df.index = df.index.tz_convert('UTC').tz_localize(None)
-            df.to_parquet(cache_path)
+            self._write_cache(df, cache_path)
             logger.info("Cached %s intraday (%d rows)", ticker, len(df))
             return df
         except Exception as e:
@@ -324,41 +341,42 @@ class DataManager:
     def _get_intraday_cache_path(self, ticker: str, interval: str, period: str) -> str:
         os.makedirs(self.cache_dir, exist_ok=True)
         safe_ticker = ticker.replace('/', '_').replace('\\', '_')
-        filename = f"{safe_ticker}_{interval}_{period}_intraday.parquet"
-        cache_path = os.path.join(self.cache_dir, filename)
-        # Clean up orphaned .pkl from pickle→Parquet migration
-        old_pkl = cache_path.replace('.parquet', '.pkl')
-        if os.path.isfile(old_pkl):
-            try:
-                os.remove(old_pkl)
-            except OSError:
-                pass
-        return cache_path
+        today = pd.Timestamp.now().strftime('%Y%m%d')
+        filename = f"{safe_ticker}_{interval}_{period}_{today}_intraday{self._cache_ext}"
+        return os.path.join(self.cache_dir, filename)
 
     # =================================================================
     #  Validation & indicators
     # =================================================================
+    @staticmethod
+    def _drop_zero_volume(df: pd.DataFrame, ticker: str,
+                          verbose: bool = True) -> pd.DataFrame:
+        if df.empty or 'Volume' not in df.columns:
+            return df
+        non_zero_vol = (df['Volume'] > 0).sum()
+        total_rows = len(df)
+        if non_zero_vol > 0 and non_zero_vol >= total_rows * 0.1:
+            zero_vol = total_rows - non_zero_vol
+            if zero_vol > 0:
+                if verbose:
+                    logger.info("%s: removing %d zero-volume rows", ticker, zero_vol)
+                return df[df['Volume'] > 0]
+        elif verbose and non_zero_vol == 0:
+            logger.info("%s: index data (no volume) - keeping all %d rows", ticker, len(df))
+        return df
+
     def _validate_and_clean(self, df: pd.DataFrame, ticker: str, verbose: bool = True,
                             max_return_cap: float = 0.5) -> pd.DataFrame:
         if df.empty:
             return df
         df = df.copy()
-
-        if 'Volume' in df.columns:
-            non_zero_vol = (df['Volume'] > 0).sum()
-            total_rows = len(df)
-            if non_zero_vol > 0 and non_zero_vol >= total_rows * 0.1:
-                zero_vol = total_rows - non_zero_vol
-                if zero_vol > 0:
-                    if verbose:
-                        logger.info("%s: removing %d zero-volume rows", ticker, zero_vol)
-                    df = df[df['Volume'] > 0]
-            else:
-                if verbose and non_zero_vol == 0:
-                    logger.info("%s: index data (no volume) - keeping all %d rows", ticker, len(df))
-        else:
-            if verbose:
-                logger.info("%s: no Volume column - keeping all %d rows", ticker, len(df))
+        before = len(df)
+        df = self._drop_zero_volume(df, ticker, verbose)
+        if len(df) != before and 'Adj Close' in df.columns:
+            df['Returns'] = df['Adj Close'].pct_change()
+            df['Log_Returns'] = np.log(df['Adj Close'] / df['Adj Close'].shift(1))
+        if 'Volume' not in df.columns and verbose:
+            logger.info("%s: no Volume column - keeping all %d rows", ticker, len(df))
 
         if 'Returns' in df.columns and max_return_cap is not None and max_return_cap > 0:
             cap = max_return_cap
@@ -368,6 +386,22 @@ class DataManager:
                     logger.info("%s: %d extreme returns >%d%% - capping to ±%d%%",
                                ticker, extreme, int(cap * 100), int(cap * 100))
                 df['Returns'] = df['Returns'].clip(-cap, cap)
+                # Rebuild adjusted prices from the clipped return stream so
+                # prices, trade P&L and equity curves stay consistent.
+                if 'Adj Close' in df.columns and len(df) > 0:
+                    old_adj = df['Adj Close'].astype(float)
+                    new_adj = old_adj.iloc[0] * (1 + df['Returns'].fillna(0.0)).cumprod()
+                    ratio = new_adj / old_adj.replace(0.0, np.nan)
+                    for col in ('Open', 'High', 'Low', 'Close'):
+                        if col in df.columns:
+                            df[col] = df[col] * ratio
+                    df['Adj Close'] = new_adj
+                    if 'Volume' in df.columns:
+                        df['Dollar_Volume'] = df['Volume'] * df['Adj Close']
+                        if 'ADV_dollar' in df.columns:
+                            df['ADV_dollar'] = (
+                                df['Dollar_Volume'].rolling(252, min_periods=20)
+                                .mean().shift(1))
                 if 'Log_Returns' in df.columns:
                     df['Log_Returns'] = np.log1p(df['Returns'])
 

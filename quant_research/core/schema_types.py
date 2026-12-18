@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from itertools import product
-from typing import Any, Dict, List, Literal, Optional, Set, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 
 DTYPE_MAP = {
@@ -88,9 +88,9 @@ class ParamDef:
         if self.description_width != "130px":
             d["description_width"] = self.description_width
         if self.visible_if is not None:
-            d["visible_if"] = self.visible_if
+            d["visible_if"] = _rule_to_dict(self.visible_if)
         if self.enabled_if is not None:
-            d["enabled_if"] = self.enabled_if
+            d["enabled_if"] = _rule_to_dict(self.enabled_if)
         return d
 
     @classmethod
@@ -98,7 +98,9 @@ class ParamDef:
         kwargs = dict(d)
         dtype_name = kwargs.pop("dtype", "str")
         kwargs["dtype"] = DTYPE_MAP.get(dtype_name, str)
-
+        for key in ("visible_if", "enabled_if"):
+            if isinstance(kwargs.get(key), dict):
+                kwargs[key] = _rule_from_dict(kwargs[key])
         return cls(**kwargs)
 
     def to_yaml(self) -> str:
@@ -129,6 +131,10 @@ class ParamDef:
             return list(self.options)
         if t in (int, float) and self.min is not None and self.max is not None:
             step = self.step if self.step is not None else (1 if t is int else 0.1)
+            if step <= 0:
+                raise ValueError("ParamDef.step must be positive")
+            if self.max < self.min:
+                raise ValueError("ParamDef.max must be >= min")
             vals: List[Any] = []
             val = self.min
             if t is int:
@@ -165,8 +171,9 @@ class ParamDef:
         names = [p.name for p in schema]
         combos: List[Dict[str, Any]] = []
         for values in product(*ranges):
-            combo = dict(zip(names, values))
-            combos.append(combo)
+            if not all(filter_fn(n, v) for n, v in zip(names, values)):
+                continue
+            combos.append(dict(zip(names, values)))
         return combos
 
 
@@ -212,3 +219,33 @@ class GroupDef:
     title: str = ""
     children: List[str] = field(default_factory=list)
     collapsible: bool = True
+
+
+
+def _rule_to_dict(rule: "VisibilityRule") -> Dict[str, Any]:
+    return {
+        "effect": rule.effect,
+        "logic": rule.logic,
+        "targets": list(rule.targets),
+        "conditions": [
+            _rule_to_dict(c) if isinstance(c, VisibilityRule)
+            else {"field": c.field, "operator": c.operator, "value": c.value}
+            for c in rule.conditions
+        ],
+    }
+
+
+def _rule_from_dict(data: Dict[str, Any]) -> "VisibilityRule":
+    conditions = []
+    for c in data.get("conditions", []):
+        if "conditions" in c:
+            conditions.append(_rule_from_dict(c))
+        else:
+            conditions.append(VisibilityCondition(
+                field=c["field"], operator=c["operator"], value=c["value"]))
+    return VisibilityRule(
+        effect=data.get("effect", "hide"),
+        logic=data.get("logic", "and"),
+        conditions=conditions,
+        targets=data.get("targets", []),
+    )

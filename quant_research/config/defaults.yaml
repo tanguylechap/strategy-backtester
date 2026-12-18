@@ -1,6 +1,5 @@
-# Global default configuration for Quant Research Platform
-# All numerical parameters live here - NOT in code
-
+# Global strategy defaults consumed by StrategyEngine.run_strategy.
+# Strategy-specific YAML overrides these; caller params override both.
 strategy:
   cost_pct: 0.001
   risk_free_rate: 0.0
@@ -11,12 +10,3 @@ strategy:
   use_confidence_sizing: false
   sizing_target_vol: 0.15
   sizing_dd_sensitivity: 2.0
-
-data:
-  cache_dir: "cache"
-  max_return_cap: 0.5
-  max_workers: 1
-
-ml:
-  ensemble_min_performance: 0.0
-  ensemble_stability_floor: 0.1

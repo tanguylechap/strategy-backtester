@@ -17,16 +17,23 @@ dependencies = [
     "ipython",
     "scipy",
     "scikit-learn",
+    "pyyaml",
 ]
+[project.scripts]
+quant-research = "quant_research.__main__:main"
+
 [project.optional-dependencies]
 ml = ["xgboost", "lightgbm", "statsmodels", "hmmlearn", "arch"]
-data = ["pandas_ta", "pandas-datareader", "python-dotenv", "pyyaml", "yfinance"]
+data = ["pandas_ta", "pandas-datareader", "python-dotenv", "pyarrow"]
+polymarket = ["datasets", "duckdb", "polars", "pyarrow"]
 dev = ["pytest", "ruff"]
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["quant_research*"]
 
+[tool.setuptools.package-data]
+quant_research = ["config/*.yaml", "config/**/*.yaml"]
 [project.urls]
 Home = "https://github.com/tangu/quant_research"
 

@@ -20,9 +20,9 @@ Weight formulas are selected explicitly, never silently merged:
   (lookback-window inverse-vol; the legacy unified-portfolio formula,
   preserved exactly for that path).
 - ``kelly_opt`` -> ``StrategyOrchestrator.fit_from_returns`` on the
-  pod-returns pivot (point-in-time; zero-variance pods get weight 0).
-  The full-sample ``fit()``/``composite_returns()`` path is never used
-  here (in-sample by construction).
+  trailing pivot supplied by the caller (zero-variance pods get weight 0).
+  Callers doing historical backtests must pass only as-of history for a
+  causal result; ``construct`` itself is a snapshot operation.
 """
 import logging
 from dataclasses import dataclass, field
@@ -105,7 +105,17 @@ class PortfolioConstructor:
         self.allocator = allocator or CapitalAllocator()
         self.overlay = overlay or RiskOverlay()
         self.rebalancer = rebalancer or Rebalancer()
-        self.risk_model = risk_model or PortfolioRiskModel({})
+        if risk_model is None:
+            from ..config.settings import load_portfolio_config
+            cfg = load_portfolio_config().get('portfolio', {}) or {}
+            risk_cfg = {
+                'portfolio_vol_target': cfg.get('vol_target', 0.15),
+                'max_leverage': cfg.get('max_leverage', 1.0),
+                'max_concentration': cfg.get('max_concentration', 0.25),
+                'max_correlation': cfg.get('max_correlation', 0.7),
+            }
+            risk_model = PortfolioRiskModel(risk_cfg)
+        self.risk_model = risk_model
         self.pipeline = pipeline or self.policy.pipeline(level="fund")
         self.kelly_lookback = kelly_lookback
         self.kelly_max_weight = kelly_max_weight
@@ -133,6 +143,8 @@ class PortfolioConstructor:
         names = list(inp.pod_returns.keys())
         pivot = pd.DataFrame(inp.pod_returns)
 
+        if inp.nan_policy not in ('fill_zero', 'propagate'):
+            raise ValueError(f"Unknown nan_policy: {inp.nan_policy!r}")
         raw, allocation = self._allocate(inp, names, pivot)
         portfolio_returns = self._portfolio_returns(pivot, raw, inp.nan_policy)
 
@@ -147,8 +159,10 @@ class PortfolioConstructor:
 
         weights_df = self._constant_weights_frame(
             adjusted, portfolio_returns.index)
+        evaluated_returns = self._portfolio_returns(
+            pivot, adjusted, inp.nan_policy)
         pre_trade = self.pipeline.pre_trade(
-            portfolio_returns, weights=weights_df, returns_pivot=pivot)
+            evaluated_returns, weights=weights_df, returns_pivot=pivot)
 
         if inp.apply_pre_trade_scaling:
             scaled = {k: v * pre_trade.scale for k, v in adjusted.items()}
@@ -208,6 +222,12 @@ class PortfolioConstructor:
         filled = pivot.fillna(0)
         if filled.empty or len(filled) < 2:
             return {n: 1.0 / len(names) for n in names}
+        variances = filled.var()
+        active = [n for n in names
+                  if n in variances.index and np.isfinite(variances[n])
+                  and variances[n] > 0]
+        if not active:
+            return {n: 0.0 for n in names}
         try:
             orch = StrategyOrchestrator(
                 strategies=list(names), lookback=self.kelly_lookback,
@@ -216,11 +236,14 @@ class PortfolioConstructor:
                 filled, inp.capital, {}), dtype=float)
             survivors = list(orch.strategies)
         except Exception as e:
-            logger.warning("kelly_opt failed (%s); using equal weights", e)
-            return {n: 1.0 / len(names) for n in names}
+            logger.warning("kelly_opt failed (%s); using equal weights over active pods", e)
+            if not active:
+                return {n: 0.0 for n in names}
+            return {n: (1.0 / len(active) if n in active else 0.0) for n in names}
         raw = {n: 0.0 for n in names}
         for name, w in zip(survivors, weights):
-            raw[name] = float(w)
+            if name in active:
+                raw[name] = float(w)
         return raw
 
     @staticmethod

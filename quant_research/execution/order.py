@@ -46,6 +46,9 @@ class Fill:
     quantity: float
     timestamp: datetime
     commission: float = 0.0
+    spread_cost: float = 0.0
+    impact_cost: float = 0.0
+    slippage_cost: float = 0.0
 
 
 @dataclass

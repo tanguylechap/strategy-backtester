@@ -4,7 +4,6 @@ import numpy as np
 import pandas as pd
 from typing import Dict, Any
 from .. import config
-from ..data.manager import DataManager
 from ..config.constants import TRADING_DAYS
 from ..execution.costs import CostModel
 
@@ -69,10 +68,11 @@ class StrategyEngine:
             internal_name = StrategyEngine.StrategyType.from_display(display_name).internal
         except (ValueError, KeyError):
             internal_name = display_name
+        global_defaults = config.load_defaults().get('strategy', {}) or {}
         strategy_defaults = config.load_strategy_config(internal_name).get('params', {})
         
-        # Merge: YAML defaults < code defaults < caller params
-        merged_params = {**strategy_defaults, **params}
+        # Merge: code defaults < global defaults < strategy YAML < caller params
+        merged_params = {**global_defaults, **strategy_defaults, **params}
 
         result = strategy_instance.run(data, capital, **merged_params)
         if not result:
@@ -284,7 +284,6 @@ class StrategyEngine:
 class BuyAndHoldStrategy(BaseStrategy):
     def run(self, data: pd.DataFrame, capital: float, **params) -> Dict[str, Any]:
         data = data.copy()
-        cost_pct = params.get('cost_pct', 0.001)
 
         gross_returns = data['Returns'].fillna(0)
 
@@ -303,7 +302,8 @@ class BuyAndHoldStrategy(BaseStrategy):
 
         equity_curve = capital * (1 + net_returns).cumprod()
 
-        net_ret_trade_display = StrategyEngine._net_return(entry_price, exit_price, 1, cost_pct)
+        net_ret_trade_display = CostModel.round_trip_return(
+            entry_price, exit_price, 1, entry_cost, exit_cost)
 
         trades = pd.DataFrame([{
             'Entry_Date':    data.index[0],
@@ -334,7 +334,6 @@ class MACrossoverStrategy(BaseStrategy):
         data = data.copy()
         short_ma    = params.get('short_ma', 20)
         long_ma     = params.get('long_ma', 50)
-        cost_pct    = params.get('cost_pct', 0.001)
         allow_short = params.get('allow_short', True)
 
         if short_ma >= long_ma:
@@ -370,7 +369,6 @@ class RSIStrategy(BaseStrategy):
         oversold    = params.get('oversold', 30)
         overbought  = params.get('overbought', 70)
         allow_short = params.get('allow_short', True)
-        cost_pct    = params.get('cost_pct', 0.001)
 
         if oversold >= overbought:
             logger.warning("oversold (%d) >= overbought (%d). Swapping.", oversold, overbought)
@@ -412,7 +410,6 @@ class MeanReversionStrategy(BaseStrategy):
         data = data.copy()
         bb_period = params.get('bb_period', 20)
         bb_std    = params.get('bb_std', 2.0)
-        cost_pct  = params.get('cost_pct', 0.001)
 
         def manual_fallback():
             close = data['Adj Close']
@@ -485,7 +482,6 @@ class MomentumStrategy(BaseStrategy):
         lookback    = params.get('lookback', 20)
         threshold   = params.get('threshold', 0.05)
         allow_short = params.get('allow_short', True)
-        cost_pct    = params.get('cost_pct', 0.001)
 
         if threshold <= 0:
             logger.warning("Threshold must be positive. Using 0.05.")
@@ -538,7 +534,6 @@ class MACDCrossoverStrategy(BaseStrategy):
         fast     = params.get('macd_fast', 12)
         slow     = params.get('macd_slow', 26)
         signal   = params.get('macd_signal', 9)
-        cost_pct = params.get('cost_pct', 0.001)
 
         if config.TA_AVAILABLE and ta is not None:
             macd_df = ta.macd(data['Adj Close'], fast=fast, slow=slow, signal=signal)
@@ -647,8 +642,6 @@ class LongShortPortfolioStrategy(BaseStrategy):
         min_change       = params.get('min_weight_change', 0.0)
         beta_neutral     = params.get('beta_neutral', False)
         benchmark_returns = params.get('benchmark_returns', None)
-        optimize_weights = params.get('optimize_weights', False)
-        cov_window       = params.get('cov_window', 60)
         max_weight       = params.get('ls_max_weight', 0.2)
 
         combined = pd.concat(data_dict, names=['ticker', 'date']).swaplevel().sort_index()
@@ -742,7 +735,7 @@ class LongShortPortfolioStrategy(BaseStrategy):
         for date_pos, date in enumerate(date_index_arr):
             sig = signal_pivot.iloc[date_pos].dropna()
             n = len(sig)
-            if n == 0:
+            if n < 2:
                 continue
 
             sorted_idx    = sig.sort_values(ascending=False).index
@@ -781,13 +774,8 @@ class LongShortPortfolioStrategy(BaseStrategy):
                 if mask.any():
                     multiplier_series[mask] = mult
             weights = weights.multiply(multiplier_series, axis=0)
-            long_mask = weights > 0
-            short_mask = weights < 0
-            long_sums = weights.where(long_mask, 0).sum(axis=1).replace(0, np.nan)
-            short_sums = weights.where(short_mask, 0).abs().sum(axis=1).replace(0, np.nan)
-            weights = weights.copy()
-            weights[long_mask] = weights.where(long_mask, 0).div(long_sums, axis=0).fillna(0)
-            weights[short_mask] = weights.where(short_mask, 0).div(short_sums, axis=0).fillna(0)
+            if max_weight < 1.0:
+                weights = weights.clip(-max_weight, max_weight)
             weights = weights.fillna(0)
 
         if beta_neutral and benchmark_returns is not None and not benchmark_returns.empty:
@@ -1005,7 +993,10 @@ class RiskManager:
                     trade_peak     = 1.0
                     continue
 
-            new_pos = float(result.iloc[i])
+            raw_pos = result.iloc[i]
+            new_pos = 0.0 if pd.isna(raw_pos) else float(raw_pos)
+            if new_pos != raw_pos:
+                result.iloc[i] = new_pos
             if new_pos != position:
                 if new_pos == 0.0:
                     position     = 0.0

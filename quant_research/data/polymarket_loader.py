@@ -1,25 +1,41 @@
 """Streaming loader for aliplayer1/polymarket-crypto-updown dataset.
 Uses HuggingFace datasets streaming + DuckDB for persistence.
 """
-from datasets import load_dataset
-import duckdb
-import polars as pl
+from __future__ import annotations
+
+import numpy as np
 import pandas as pd
-from typing import Optional, List, Iterator
+from typing import Optional, List, Iterator, Any
 from pathlib import Path
 import logging
+
+try:
+    from datasets import load_dataset
+except ImportError:
+    load_dataset = None
+
+try:
+    import duckdb
+except ImportError:
+    duckdb = None
+
+try:
+    import polars as pl
+except ImportError:
+    pl = None
 
 logger = logging.getLogger(__name__)
 
 # DuckDB HuggingFace extension detection
 _HF_EXT_LOADED = False
-try:
-    conn_test = duckdb.connect()
-    conn_test.execute("INSTALL hf; LOAD hf;")
-    _HF_EXT_LOADED = True
-    conn_test.close()
-except Exception:
-    pass
+if duckdb is not None:
+    try:
+        conn_test = duckdb.connect()
+        conn_test.execute("INSTALL hf; LOAD hf;")
+        _HF_EXT_LOADED = True
+        conn_test.close()
+    except Exception:
+        pass
 
 
 class PolymarketLoader:
@@ -42,6 +58,10 @@ class PolymarketLoader:
     """
 
     def __init__(self, cache_dir: str = "cache/polymarket"):
+        if duckdb is None:
+            raise ImportError(
+                "PolymarketLoader requires the optional 'polymarket' "
+                "dependencies (duckdb, datasets, polars).")
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.cache_dir / "polymarket.duckdb"
@@ -86,6 +106,8 @@ class PolymarketLoader:
 
     def _load_markets(self, batch_size: int = 5000, max_rows: Optional[int] = None):
         """Load markets table.  Set *max_rows* to limit for testing."""
+        if load_dataset is None:
+            raise ImportError("PolymarketLoader requires the 'datasets' package.")
         ds = load_dataset(self.DATASET_ID, 'markets', split='train', streaming=True)
         cols = ['market_id', 'question', 'crypto', 'timeframe', 'volume',
                 'resolution', 'start_ts', 'end_ts', 'closed_ts',
@@ -276,21 +298,34 @@ class PolymarketLoader:
                     ob_df = pd.DataFrame(obs)
                     ob_df['timestamp'] = pd.to_datetime(ob_df['ts_ms'], unit='ms')
                     ob_df = ob_df.sort_values('timestamp').set_index('timestamp')
-                    df = df.combine_first(ob_df[['best_bid', 'best_ask']])
-                    df['best_bid'] = df['best_bid'].astype(float).ffill()
-                    df['best_ask'] = df['best_ask'].astype(float).ffill()
+                    ob_reindexed = ob_df[['best_bid', 'best_ask']].reindex(
+                        df.index, method='ffill')
+                    df['best_bid'] = ob_reindexed['best_bid'].astype(float).ffill()
+                    df['best_ask'] = ob_reindexed['best_ask'].astype(float).ffill()
 
-        # Volume mock (use market volume as constant for now)
-        mkt_vol = self.con.execute(
-            "SELECT volume FROM markets WHERE market_id = ?", [market_id]
+        # Market metadata: volume and per-market fee
+        mkt_info = self.con.execute(
+            "SELECT volume, fee_rate_bps FROM markets WHERE market_id = ?", [market_id]
         ).fetchone()
-        df['volume'] = float(mkt_vol[0]) if mkt_vol else 0.0
+        volume = 0.0
+        fee_bps = np.nan
+        if mkt_info is not None and len(mkt_info) >= 2:
+            try:
+                volume = float(mkt_info[0]) if mkt_info[0] is not None else 0.0
+            except (TypeError, ValueError):
+                volume = 0.0
+            try:
+                fee_bps = float(mkt_info[1]) if mkt_info[1] is not None else np.nan
+            except (TypeError, ValueError):
+                fee_bps = np.nan
+        df['volume'] = volume
+        df['fee_rate_bps'] = fee_bps
 
         return df
 
     # ── Resolution Info ─────────────────────────────────────────────
 
-    def get_resolutions(self, market_ids: List[str]) -> pl.DataFrame:
+    def get_resolutions(self, market_ids: List[str]) -> Any:
         ph = ','.join(['?'] * len(market_ids))
         return self.con.execute(f"""
             SELECT market_id, crypto, resolution, end_ts

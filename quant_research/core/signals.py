@@ -72,6 +72,10 @@ class StrategyResult(dict):
         for key, value in extra.items():
             self[key] = value
 
+    def __bool__(self) -> bool:
+        return (self.get('returns') is not None
+                and self.get('equity_curve') is not None)
+
     def __getattr__(self, name: str) -> Any:
         # Read-only attribute access for standard keys and extras.
         # (Dunder/private names fall through to the default lookup.)

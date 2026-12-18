@@ -241,7 +241,8 @@ class UniverseBuilder:
 
         filters = filters or {}
         if not any(key in filters for key in _FILTER_KEYS):
-            return symbols
+            data = self._fetch(asset_class, symbols, filters, kwargs)
+            return [symbol for symbol in symbols if symbol in data]
 
         membership = self.build_membership(asset_class, filters, **kwargs)
         if membership.empty:

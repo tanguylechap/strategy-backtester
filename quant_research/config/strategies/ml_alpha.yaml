@@ -32,18 +32,4 @@ params:
   state_min_hold: 5
   state_entry_threshold: 0.3
   state_exit_threshold: 0.15
-  use_expanding_window: false
   target_type: "vol_adj_21d"
-  ml_use_trailing_stop: false
-  ml_trailing_stop_pct: 0.20
-  ml_use_confidence_sizing: false
-  ml_sizing_target_vol: 0.15
-  ml_sizing_dd_sensitivity: 2.0
-risk:
-  vol_target: 0.15
-  max_drawdown: -0.20
-  kelly_fraction: 0.5
-validation:
-  level: 3
-  min_oos_sharpe: 1.0
-  max_pbo: 0.3

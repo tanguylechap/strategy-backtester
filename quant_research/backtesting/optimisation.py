@@ -7,7 +7,6 @@ from ..data.manager import DataManager
 from ..strategies.engine import StrategyEngine
 from ..analytics.engine import AnalyticsEngine
 from ..config.constants import TRADING_DAYS
-from .. import config
 from .plugin_optimiser import PluginOptimiser
 import logging
 
@@ -37,23 +36,35 @@ class OptimisationRunner:
         return tuple(sorted(params.items()))
 
     @staticmethod
+    def _range_values(lo, hi, step) -> list:
+        lo, hi, step = float(lo), float(hi), float(step)
+        if step <= 0 or hi < lo:
+            raise ValueError(
+                f"Invalid optimisation range: min={lo}, max={hi}, step={step}")
+        if lo.is_integer() and hi.is_integer() and step.is_integer():
+            return list(range(int(lo), int(hi) + 1, int(step)))
+        vals = []
+        val = lo
+        while val <= hi + 1e-9:
+            vals.append(round(val, 10))
+            val += step
+        return vals
+
+    @staticmethod
     def _legacy_grid_combos(strategy: str, param_ranges: Dict[str, Any],
                             base_params: Dict[str, Any]):
         if strategy == 'Buy & Hold':
             return None
-        p1_values = list(range(int(param_ranges['p1_min']),
-                               int(param_ranges['p1_max']) + 1,
-                               int(param_ranges['p1_step'])))
-        p2_values = list(range(int(param_ranges['p2_min']),
-                               int(param_ranges['p2_max']) + 1,
-                               int(param_ranges['p2_step'])))
+        p1_values = OptimisationRunner._range_values(
+            param_ranges['p1_min'], param_ranges['p1_max'], param_ranges['p1_step'])
+        p2_values = OptimisationRunner._range_values(
+            param_ranges['p2_min'], param_ranges['p2_max'], param_ranges['p2_step'])
         if not p1_values or not p2_values:
             return None
         three_param_strategies = ('RSI Strategy', 'MACD Crossover')
         if strategy in three_param_strategies:
-            p3_values = list(range(int(param_ranges['p3_min']),
-                                   int(param_ranges['p3_max']) + 1,
-                                   int(param_ranges['p3_step'])))
+            p3_values = OptimisationRunner._range_values(
+                param_ranges['p3_min'], param_ranges['p3_max'], param_ranges['p3_step'])
             if not p3_values:
                 return None
         else:
@@ -163,7 +174,7 @@ class OptimisationRunner:
                              bb_ind_period, bb_ind_std, max_return_cap,
                              capital, commission, slippage, rf_rate, leverage_cost,
                              top_pct, weighting, stability_filter, min_weight_change,
-                             ls_max_weight, optimize_weights, cov_window,
+                             ls_max_weight,
                              use_market_impact, market_impact_coef, max_adv_fraction,
                              benchmark_returns, opt_metric,
                               ) -> Tuple[Dict, List[Dict]]:
@@ -176,7 +187,6 @@ class OptimisationRunner:
             'leverage_cost': leverage_cost, 'top_pct': top_pct,
             'weighting': weighting, 'stability_filter': stability_filter,
             'min_weight_change': min_weight_change, 'ls_max_weight': ls_max_weight,
-            'optimize_weights': optimize_weights, 'cov_window': cov_window,
             'use_market_impact': use_market_impact,
             'market_impact_coef': market_impact_coef,
             'max_adv_fraction': max_adv_fraction,
@@ -410,14 +420,16 @@ class OptimisationRunner:
             for state, mult in zip(unique_regimes, combo):
                 ms[regs == state] = mult
             sc = rets * ms
+            if leverage_cost > 0:
+                sc = sc - (leverage_cost / TRADING_DAYS) * (ms - 1).clip(lower=0)
             exc = sc - rf_d
             vol = sc.std() * np.sqrt(TRADING_DAYS)
             ann = exc.mean() * TRADING_DAYS
             if opt_metric == 'Sharpe Ratio':
                 return ann / vol if vol else 0.0
             elif opt_metric == 'Sortino Ratio':
-                dv = exc[exc < 0].std() * np.sqrt(TRADING_DAYS)
-                return ann / dv if dv else 0.0
+                downside = np.sqrt(np.mean(np.minimum(exc, 0.0) ** 2)) * np.sqrt(TRADING_DAYS)
+                return ann / downside if downside else 0.0
             elif opt_metric == 'Calmar Ratio':
                 cp = (1 + sc).cumprod()
                 dd = ((cp - cp.cummax()) / cp.cummax()).min()

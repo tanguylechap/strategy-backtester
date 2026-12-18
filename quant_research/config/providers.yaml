@@ -1,55 +1,11 @@
-# Data provider configurations
-# Each provider implements the DataProvider interface
-
+# Supported data provider configurations
 providers:
   yfinance:
     name: "yfinance"
     enabled: true
     asset_classes: ["equity", "etf", "index"]
-    rate_limit: 100  # requests per minute
-    timeout: 30
-    cache_ttl: 86400  # 24 hours
-
-  binance:
-    name: "binance"
-    enabled: false
-    asset_classes: ["crypto"]
-    rate_limit: 1200
-    timeout: 10
-    api_key: ""  # Set via env var BINANCE_API_KEY
-    api_secret: ""  # Set via env var BINANCE_API_SECRET
-
-  cme:
-    name: "cme"
-    enabled: false
-    asset_classes: ["futures"]
-    rate_limit: 60
-    timeout: 60
-
-  delta_base:
-    name: "delta_base"
-    enabled: false
-    asset_classes: ["options"]
-    rate_limit: 100
-    timeout: 30
-
-  fred:
-    name: "fred"
-    enabled: false
-    asset_classes: ["macro"]
-    rate_limit: 120
-    timeout: 30
-
-  edgar:
-    name: "edgar"
-    enabled: false
-    asset_classes: ["fundamentals"]
-    rate_limit: 10
-    timeout: 60
 
   polymarket:
     name: "polymarket"
-    enabled: false
+    enabled: true
     asset_classes: ["prediction_market"]
-    rate_limit: 30
-    timeout: 30

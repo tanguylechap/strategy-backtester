@@ -47,31 +47,3 @@ class MarketVenue:
         except (TypeError, ValueError):
             return None
         return price, float(self.adv_usd)
-
-
-def mark_price_for(symbol: str, bar: pd.DataFrame,
-                   fallback: float) -> float:
-    """Resolve a mark-to-market price (tracker-compatible rule).
-
-    Prefers a ``{symbol}_Close`` column, then a ``symbol`` column, then a
-    shared ``Close`` column, else ``fallback``. Mirrors
-    ``PortfolioTracker.update_market_values``.
-    """
-    close_col = f"{symbol}_Close"
-    if close_col in bar.columns:
-        return float(bar[close_col].iloc[-1])
-    if symbol in bar.columns:
-        return float(bar[symbol].iloc[-1])
-    if 'Close' in bar.columns:
-        return float(bar['Close'].iloc[-1])
-    return fallback
-
-
-def venue_adv_for(symbol: str, adv_map: Optional[Dict[str, float]]) -> float:
-    """Look up per-symbol ADV (0.0 disables participation scaling)."""
-    if not adv_map:
-        return 0.0
-    try:
-        return float(adv_map.get(symbol, 0.0))
-    except (TypeError, ValueError):
-        return 0.0

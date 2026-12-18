@@ -6,14 +6,14 @@ from sklearn.ensemble import RandomForestRegressor
 from sklearn.model_selection import ParameterGrid
 from sklearn.preprocessing import StandardScaler
 from scipy.stats import spearmanr
-from typing import Dict, List, Optional, Any
+from typing import Dict, List
 
 from .. import config
 from ..config.constants import TRADING_DAYS
 from ..data.features import FeatureEngineer
 from ..utils.validation import walk_forward_split
 from .base import (average_ensemble, build_param_grid, build_single_model,
-                   fit_scale_pair, purged_train_val_bounds)
+                   fit_scale_pair, purged_train_val_bounds, purged_train_val_masks)
 from .ensemble import fit_ensemble_models
 
 logger = logging.getLogger(__name__)
@@ -229,10 +229,9 @@ class MLAlphaGenerator:
         model_names = [name for name, _ in models]
 
         fwd = 21 if self.target_type == 'vol_adj_21d' else (5 if '5d' in str(self.target_type) else 1)
-        val_size = max(int(len(X_train) * self.ensemble_validation_pct), 50)
-        purge_size = max(fwd, int(val_size * 0.2))
-        train_end, val_start, use_val = purged_train_val_bounds(
-            len(X_train), self.ensemble_validation_pct, 50, purge_size)
+        purge_size = fwd
+        train_mask, val_mask, use_val = purged_train_val_masks(
+            train_index, self.ensemble_validation_pct, 50, purge_size)
 
         if not use_val:
             logger.warning(
@@ -241,15 +240,22 @@ class MLAlphaGenerator:
                 len(X_train))
 
         if use_val:
-            X_tr  = X_train[:train_end]
-            X_val = X_train[val_start:]
-            y_tr  = y_train.iloc[:train_end]
-            y_val = y_train.iloc[val_start:]
+            tr_idx = np.flatnonzero(train_mask)
+            val_idx = np.flatnonzero(val_mask)
+            X_tr = X_train.iloc[tr_idx] if hasattr(X_train, 'iloc') else X_train[tr_idx]
+            X_val = X_train.iloc[val_idx] if hasattr(X_train, 'iloc') else X_train[val_idx]
+            y_tr = y_train.iloc[tr_idx]
+            y_val = y_train.iloc[val_idx]
             if sample_weight is not None:
-                sw_tr  = sample_weight[:train_end]
-                sw_val = sample_weight[val_start:]
+                if hasattr(sample_weight, 'iloc'):
+                    sw_tr = sample_weight.iloc[tr_idx]
+                    sw_val = sample_weight.iloc[val_idx]
+                else:
+                    sw_arr = np.asarray(sample_weight)
+                    sw_tr = sw_arr[tr_idx]
+                    sw_val = sw_arr[val_idx]
             else:
-                sw_tr  = None
+                sw_tr = None
                 sw_val = None
         else:
             X_tr, X_val = X_train, X_train.iloc[:0]
@@ -345,8 +351,9 @@ class MLAlphaGenerator:
             self._ensemble_print_count = 0
         self._ensemble_print_count += 1
         if self._ensemble_print_count == 1 or self._ensemble_print_count % 25 == 0:
-            logger.info("Ensemble [%s] (window %d): " +
-                  ", ".join([f"{n}={w:.2f}" for n, w in sorted(weights.items(), key=lambda x: -x[1])]))
+            logger.info(
+                "Ensemble [%s] (window %d): %s", weighting, self._ensemble_print_count,
+                ", ".join(f"{n}={w:.2f}" for n, w in sorted(weights.items(), key=lambda x: -x[1])))
 
         diagnostics = {
             'metrics': metrics, 'raw_weights': raw_weights,
@@ -787,9 +794,12 @@ class MLAlphaGenerator:
             if self.ensemble_regime_adapt and self.vix_data is not None:
                 try:
                     train_end_date = train_dates[-1]
-                    vix_s = (self.vix_data['Returns']
-                             if 'Returns' in self.vix_data.columns
-                             else self.vix_data.iloc[:, 0])
+                    if 'Adj Close' in self.vix_data.columns:
+                        vix_s = self.vix_data['Adj Close']
+                    elif 'Close' in self.vix_data.columns:
+                        vix_s = self.vix_data['Close']
+                    else:
+                        vix_s = self.vix_data.iloc[:, 0]
                     vix_tr = vix_s.loc[:train_end_date].dropna()
                     if len(vix_tr) >= 20:
                         vix_level = float(vix_tr.iloc[-1])
@@ -1039,6 +1049,11 @@ class MLAlphaGenerator:
             vol_s      = vol_s.replace(0, 0.01)
             tgt        = (target_raw / vol_s).clip(-3.0, 3.0).replace(
                 [np.inf, -np.inf], np.nan).dropna()
+            if self.target_type == 'binary_5d':
+                binary = pd.Series(0, index=tgt.index)
+                binary[tgt > 0.5] = 1
+                binary[tgt < -0.5] = -1
+                tgt = binary[binary != 0]
 
             common = feat_df.index.intersection(tgt.index)
             if len(common) < 100:
@@ -1114,7 +1129,7 @@ class MLAlphaGenerator:
         all_dates_col = features.index.get_level_values('date')
 
         fwd = 21 if self.target_type == 'vol_adj_21d' else (5 if '5d' in str(self.target_type) else 1)
-        purge_window   = max(fwd + self.embargo_window, 1)
+        purge_window   = max(self.purge_window, fwd + self.embargo_window, 1)
         embargo_window = self.embargo_window
 
         total_windows = sum(1 for _ in walk_forward_split(

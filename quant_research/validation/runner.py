@@ -2,14 +2,14 @@
 import logging
 import numpy as np
 import pandas as pd
-from typing import Dict, List, Any, Callable, Optional
+from typing import Dict, Any, Callable, Optional
 from dataclasses import dataclass, field
 
-from .cpcv import CPCVValidator, CPCVResult
-from .pbo import PBOAnalyzer, PBOResult
-from .dsr import DSRAnalyzer, DSRResult
-from .regime import RegimeAnalyzer, RegimeResult
-from .synthetic import SyntheticGenerator, SyntheticResult
+from .cpcv import CPCVValidator
+from .pbo import PBOAnalyzer
+from .dsr import DSRAnalyzer
+from .regime import RegimeAnalyzer
+from .synthetic import SyntheticGenerator
 from ..analytics.engine import AnalyticsEngine
 
 logger = logging.getLogger(__name__)
@@ -40,19 +40,42 @@ class ValidationReport:
 class ValidationRunner:
     """Runs multi-level validation (Level 1/2/3) for a given strategy."""
 
-    def __init__(self, config: Dict[str, Any]):
-        self.config = config
-        self.level = config.get('default_level', 2)
+    def __init__(self, config: Optional[Dict[str, Any]] = None):
+        if not config:
+            from ..config.settings import load_validation_config
+            config = load_validation_config()
+        self.config = config or {}
+        self.level = self.config.get('default_level', 2)
 
-        self.level_1_cfg = config.get('level_1', {})
-        self.level_2_cfg = config.get('level_2', {})
-        self.level_3_cfg = config.get('level_3', {})
+        self.level_1_cfg = self.config.get('level_1', {})
+        self.level_2_cfg = self.config.get('level_2', {})
+        self.level_3_cfg = self.config.get('level_3', {})
 
         self.cpcv = CPCVValidator(self.level_2_cfg.get('cpcv', {}))
         self.pbo = PBOAnalyzer(self.level_2_cfg)
         self.dsr = DSRAnalyzer(self.level_2_cfg)
         self.regime = RegimeAnalyzer(self.level_3_cfg.get('regime', {}))
         self.synthetic = SyntheticGenerator(self.level_3_cfg.get('synthetic', {}))
+
+    def validate_builtin(
+        self,
+        strategy_name: str,
+        data: pd.DataFrame,
+        params: Optional[Dict[str, Any]] = None,
+        benchmark_returns: Optional[pd.Series] = None,
+        capital: float = 1_000_000.0,
+    ) -> ValidationReport:
+        """Validate a built-in vectorized strategy using the stateless adapter."""
+        from ..strategies.engine import StrategyEngine
+        run_params = dict(params or {})
+        run_params.setdefault('allow_stateless_cpcv', True)
+
+        def strategy_fn(frame, p):
+            return StrategyEngine.run_strategy(
+                strategy_name, frame, capital, **dict(p or {}))
+
+        return self.validate(strategy_name, strategy_fn, data, run_params,
+                             benchmark_returns=benchmark_returns)
 
     def validate(
         self,
@@ -172,8 +195,6 @@ class ValidationRunner:
         self, strategy_fn: Callable, data: pd.DataFrame, params: Dict[str, Any]
     ) -> Dict[str, Any]:
         """Level 2: CPCV + PBO + DSR."""
-        pbo_threshold = self.level_2_cfg.get('pbo_threshold', 0.95)
-        dsr_threshold = self.level_2_cfg.get('dsr_threshold', -3.0)
 
         def wrap_strategy(train_data, test_data, run_params):
             # Indicator warm-up: prepend the history immediately preceding the
@@ -216,8 +237,12 @@ class ValidationRunner:
                     if oos_signal is not None:
                         test_params['signal'] = oos_signal
                         test_params['signals'] = oos_signal
+                    else:
+                        return None
                 else:
                     return None
+            elif run_params.get('allow_stateless_cpcv'):
+                test_params = dict(run_params)
             else:
                 return None
 
@@ -241,8 +266,10 @@ class ValidationRunner:
                             test_equity = test_equity / test_equity.iloc[0] * 100.0
                         test_result['equity_curve'] = test_equity
                 except (KeyError, IndexError):
-                    test_result['returns'] = test_data.iloc[:, 0] * 0.0
-                    test_result['equity_curve'] = 100.0
+                    test_result['returns'] = pd.Series(
+                        0.0, index=test_data.index)
+                    test_result['equity_curve'] = pd.Series(
+                        100.0, index=test_data.index)
 
             # Compute metrics from raw strategy output
             rf_rate = run_params.get('risk_free_rate', 0.0)
@@ -261,7 +288,6 @@ class ValidationRunner:
             else:
                 test_metrics = {}
 
-            train_sharpe = train_metrics.get('sharpe_ratio', 0)
             test_sharpe = test_metrics.get('sharpe_ratio', 0)
             return {
                 **test_result,
@@ -283,30 +309,45 @@ class ValidationRunner:
 
         # PBO
         try:
-            raw_paths = cpcv_result.paths if cpcv_result and hasattr(cpcv_result, 'paths') else []
-            n_param_combos = max(1, params.get('n_trials', 1))
-            if n_param_combos < 2:
-                # No real parameter grid is wired into validation yet, and
-                # only combo 0 has OOS metrics: PBO is undefined. Fail closed
-                # instead of fabricating a metric matrix from ticker counts.
+            pbo_grid = params.get('pbo_param_grid') or params.get('param_grid')
+            if not isinstance(pbo_grid, list) or len(pbo_grid) < 2:
                 pbo_summary = {
-                    'error': 'PBO requires at least 2 parameter combinations '
-                             '(got n_trials=%d); no grid search is wired into '
-                             'the validation pipeline.' % n_param_combos,
+                    'error': 'PBO requires at least 2 parameter combinations; '
+                             'pass params["pbo_param_grid"] (list of parameter '
+                             'dicts) to enable it.',
                     'pbo': 0.5, 'passes': False,
                     'rank_correlation': 0.0,
                 }
             else:
-                # Without a real grid, per-path train metrics would have to be
-                # duplicated across combos — a fabricated matrix that would
-                # make PBO statistically meaningless. Fail closed honestly.
+                metric = cpcv_result.metric_name
+                base_paths = cpcv_result.paths
+                n_paths = len(base_paths)
+                base_keys = [(p.get('test_start'), p.get('test_end')) for p in base_paths]
+                is_matrix = np.full((len(pbo_grid), n_paths), np.nan)
+                oos_by_path = [dict() for _ in range(n_paths)]
+                for combo_idx, combo in enumerate(pbo_grid):
+                    combo_params = {**params, **combo}
+                    combo_res = self.cpcv.validate(
+                        wrap_strategy, data, combo_params, metric=metric)
+                    combo_map = {(p.get('test_start'), p.get('test_end')): p
+                                 for p in combo_res.paths}
+                    for path_idx, key in enumerate(base_keys):
+                        path = combo_map.get(key)
+                        if path is None:
+                            continue
+                        tm = path.get('metrics', {}).get('train_metrics', {})
+                        is_matrix[combo_idx, path_idx] = tm.get(
+                            metric, path.get('metric', np.nan))
+                        oos_by_path[path_idx][combo_idx] = path.get('metric')
+                pbo_paths = [{'metrics': {'oos_metrics': oos_by_path[i]}}
+                             for i in range(n_paths)]
+                pbo_result = self.pbo.compute_pbo(pbo_paths, is_matrix)
                 pbo_summary = {
-                    'error': 'PBO is undefined: no parameter grid is wired '
-                             'into the validation pipeline; per-path metrics '
-                             'cannot be attributed to distinct parameter '
-                             'combinations (n_trials=%d).' % n_param_combos,
-                    'pbo': 0.5, 'passes': False,
-                    'rank_correlation': 0.0,
+                    'pbo': pbo_result.pbo,
+                    'pbo_ci': list(pbo_result.pbo_ci),
+                    'passes': pbo_result.passes,
+                    'rank_correlation': pbo_result.rank_correlation,
+                    'n_combos': len(pbo_grid),
                 }
         except Exception as e:
             logger.warning("PBO failed: %s", e)
@@ -329,7 +370,10 @@ class ValidationRunner:
                 # the full sample (using len(data) inflated DSR confidence).
                 n_obs = int(np.median(test_sizes)) if test_sizes else len(data)
                 n_cpcv_paths = len(raw_paths)
-                n_param_combos = max(1, params.get('n_trials', 1))
+                pbo_grid = params.get('pbo_param_grid') or params.get('param_grid')
+                n_param_combos = (len(pbo_grid) if isinstance(pbo_grid, list)
+                                  and len(pbo_grid) >= 2
+                                  else max(1, params.get('n_trials', 1)))
                 n_trials = max(1, n_cpcv_paths * n_param_combos)
                 dsr_result = self.dsr.compute_dsr(sharpe, n_obs, n_trials)
                 dsr_summary = {
@@ -375,9 +419,9 @@ class ValidationRunner:
         # is NOT tested rather than counted as a verified pass.
         if benchmark_returns is None:
             regime_result = {
-                'pass': True, 'not_tested': True,
+                'pass': False, 'not_tested': True,
                 'note': 'No benchmark returns provided; regime analysis not '
-                        'tested (counted as pass, not a verified result).',
+                        'tested and cannot count as a verified pass.',
                 'details': {},
             }
         else:
@@ -404,7 +448,9 @@ class ValidationRunner:
         synthetic_result = {'pass': True, 'details': {}}
         try:
             self.synthetic.fit(data[['Returns']] if 'Returns' in data.columns else data)
-            n_synth_sims = self.level_3_cfg.get('synthetic', {}).get('n_simulations', 200)
+            synth_cfg = self.level_3_cfg.get('synthetic', {})
+            n_synth_sims = synth_cfg.get(
+                'n_synthetic_paths', synth_cfg.get('n_simulations', 200))
             synth_out = self.synthetic.stress_test(strategy_fn, data, params, n_simulations=n_synth_sims)
             synthetic_result = {
                 'pass': synth_out.passes,

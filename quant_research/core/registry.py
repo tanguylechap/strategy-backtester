@@ -24,26 +24,29 @@ class PluginRegistry:
             StrategyComposer, StrategyPlugin,
         )
 
+        plugin_types = (
+            StrategyPlugin, DataProviderPlugin, AlphaPlugin,
+            RiskPlugin, StrategyComposer,
+        )
+        if not isinstance(plugin_cls, type) or not issubclass(plugin_cls, plugin_types):
+            raise TypeError(
+                f"{plugin_cls!r} is not a supported plugin class")
+
         internal_name = getattr(plugin_cls, "internal_name", None)
         if not internal_name:
             internal_name = getattr(plugin_cls, "name", None) or plugin_cls.__name__
         plugin_cls.internal_name = internal_name
 
-        reg_map: Dict[str, Any] = {}
         if issubclass(plugin_cls, StrategyPlugin):
-            reg_map = self._strategies
+            reg_map: Dict[str, Any] = self._strategies
         elif issubclass(plugin_cls, DataProviderPlugin):
             reg_map = self._data_providers
         elif issubclass(plugin_cls, AlphaPlugin):
             reg_map = self._alpha_plugins
         elif issubclass(plugin_cls, RiskPlugin):
             reg_map = self._risk_plugins
-        elif issubclass(plugin_cls, StrategyComposer):
-            reg_map = self._composers
         else:
-            logger.warning("Plugin '%s' (%s) does not extend any known plugin type and will be ignored.",
-                           internal_name, plugin_cls.__name__)
-            return
+            reg_map = self._composers
 
         if internal_name in reg_map:
             raise ValueError(f"Plugin '{internal_name}' already registered")

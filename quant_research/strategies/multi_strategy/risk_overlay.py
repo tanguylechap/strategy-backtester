@@ -2,7 +2,7 @@
 import logging
 import numpy as np
 import pandas as pd
-from typing import Dict, Any, Optional
+from typing import Dict
 from dataclasses import dataclass
 from ...config.constants import TRADING_DAYS
 
@@ -30,10 +30,21 @@ class RiskOverlay:
     drawdown_reduce_threshold : float
         Drawdown threshold to start reducing exposure.
     drawdown_reduce_factor : float
-        Factor to reduce exposure by when in drawdown.
+        Fraction of exposure reduced per threshold-width of drawdown.
     correlation_penalty : float
         Penalty factor for high correlation.
     """
+
+    def __init__(self, vol_target: float = 0.15,
+                 max_correlation: float = 0.7,
+                 drawdown_reduce_threshold: float = -0.10,
+                 drawdown_reduce_factor: float = 0.5,
+                 correlation_penalty: float = 0.3):
+        self.vol_target = vol_target
+        self.max_correlation = max_correlation
+        self.drawdown_reduce_threshold = drawdown_reduce_threshold
+        self.drawdown_reduce_factor = drawdown_reduce_factor
+        self.correlation_penalty = correlation_penalty
 
     def apply(self, portfolio_returns: pd.Series,
               current_weights: Dict[str, float],
@@ -54,11 +65,13 @@ class RiskOverlay:
         -------
         OverlayResult
         """
-        vol_target = kwargs.get('vol_target', 0.15)
-        max_correlation = kwargs.get('max_correlation', 0.7)
-        drawdown_reduce_threshold = kwargs.get('drawdown_reduce_threshold', -0.10)
-        drawdown_reduce_factor = kwargs.get('drawdown_reduce_factor', 0.5)
-        correlation_penalty = kwargs.get('correlation_penalty', 0.3)
+        vol_target = kwargs.get('vol_target', self.vol_target)
+        max_correlation = kwargs.get('max_correlation', self.max_correlation)
+        drawdown_reduce_threshold = kwargs.get(
+            'drawdown_reduce_threshold', self.drawdown_reduce_threshold)
+        drawdown_reduce_factor = kwargs.get(
+            'drawdown_reduce_factor', self.drawdown_reduce_factor)
+        correlation_penalty = kwargs.get('correlation_penalty', self.correlation_penalty)
 
         adjusted = current_weights.copy()
         adjustments = {name: 0.0 for name in current_weights}
@@ -82,7 +95,9 @@ class RiskOverlay:
 
             if current_dd < drawdown_reduce_threshold:
                 exposure_modified = True
-                dd_factor = 1.0 + (current_dd - drawdown_reduce_threshold) * drawdown_reduce_factor
+                width = abs(drawdown_reduce_threshold) or 0.1
+                severity = (drawdown_reduce_threshold - current_dd) / width
+                dd_factor = 1.0 - drawdown_reduce_factor * severity
                 dd_factor = max(0.2, min(1.0, dd_factor))
                 for name in adjusted:
                     adjustment = (dd_factor - 1.0) * adjusted[name]

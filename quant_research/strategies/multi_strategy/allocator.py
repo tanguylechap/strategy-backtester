@@ -57,8 +57,10 @@ class CapitalAllocator:
             return self._kelly_criterion(strategy_results, total_capital, **kwargs)
         elif method == 'inverse_volatility':
             return self._inverse_volatility(strategy_results, total_capital, **kwargs)
-        else:
-            return self._equal_weight(strategy_results, total_capital)
+        raise ValueError(
+            f"Unknown allocation method: {method!r}. "
+            "Choose equal_weight, risk_parity, kelly_criterion, "
+            "or inverse_volatility.")
 
     def _equal_weight(self, strategy_results: Dict[str, Dict],
                       total_capital: float) -> AllocationResult:
@@ -89,9 +91,9 @@ class CapitalAllocator:
         vols = {}
         for name, result in strategy_results.items():
             returns = result.get('returns', pd.Series())
-            if isinstance(returns, pd.Series) and len(returns) > 0:
+            if isinstance(returns, pd.Series) and len(returns) > 1:
                 vol = returns.std() * np.sqrt(TRADING_DAYS)
-                vols[name] = max(vol, 1e-6)
+                vols[name] = max(float(vol), 1e-6) if np.isfinite(vol) else 0.15
             else:
                 vols[name] = 0.15
 
@@ -153,14 +155,14 @@ class CapitalAllocator:
     def _portfolio_vol(self, strategy_results: Dict[str, Dict],
                        weights: Dict[str, float]) -> float:
         """Calculate portfolio volatility."""
-        returns_list = []
+        series = {}
         for name, result in strategy_results.items():
             returns = result.get('returns', pd.Series())
-            if isinstance(returns, pd.Series):
-                returns_list.append(returns * weights.get(name, 0))
-
-        if not returns_list:
+            if isinstance(returns, pd.Series) and len(returns) > 0:
+                series[name] = returns * weights.get(name, 0)
+        if not series:
             return 0.15
-
-        portfolio_returns = sum(returns_list)
-        return portfolio_returns.std() * np.sqrt(TRADING_DAYS)
+        aligned = pd.concat(series, axis=1)
+        portfolio_returns = aligned.sum(axis=1, min_count=1)
+        vol = portfolio_returns.std() * np.sqrt(TRADING_DAYS)
+        return float(vol) if np.isfinite(vol) else 0.15

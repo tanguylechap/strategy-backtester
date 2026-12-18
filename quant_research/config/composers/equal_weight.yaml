@@ -5,15 +5,15 @@ cost_pct: 0.001
 strategies:
   - strategy: "Moving Average Crossover"
     params:
-      fast_ma: 20
-      slow_ma: 50
+      short_ma: 20
+      long_ma: 50
   - strategy: "RSI Strategy"
     params:
       rsi_period: 14
       oversold: 30
       overbought: 70
-  - strategy: "Mean Reversion"
+  - strategy: "Mean Reversion (BB)"
     params:
-      lookback: 20
-      entry_z: 2.0
-      exit_z: 0.5
+      bb_period: 20
+      bb_lower_thresh: 0.2
+      bb_upper_thresh: 0.8

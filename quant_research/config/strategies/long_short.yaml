@@ -6,15 +6,5 @@ params:
   stability_filter: false
   min_weight_change: 0.01
   ls_max_weight: 0.2
-  optimize_weights: false
-  cov_window: 60
   beta_neutral: false
-  ls_rebalance_freq: "W"
-risk:
-  vol_target: 0.15
-  max_drawdown: -0.20
-  kelly_fraction: 0.5
-validation:
-  level: 3
-  min_oos_sharpe: 1.0
-  max_pbo: 0.4
+  rebalance_freq: "W"

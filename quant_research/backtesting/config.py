@@ -5,7 +5,7 @@ PluginBacktestRunner.run() with a single typed config object.
 """
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from ..config.constants import TRADING_DAYS
 
@@ -51,15 +51,10 @@ class EnsembleConfig:
 
 
 @dataclass
-class WalkForwardConfig:
-    use_expanding_window: bool = False
-
-
-@dataclass
 class RankingConfig:
     loss_type: str = 'spearman'
     score_threshold: float = 0.0
-    sector_neutral: bool = True
+    sector_neutral: bool = False
 
 
 @dataclass
@@ -103,7 +98,6 @@ class RiskConfig:
 class BacktestConfig:
     ml: MLConfig = field(default_factory=MLConfig)
     ensemble: EnsembleConfig = field(default_factory=EnsembleConfig)
-    walk_forward: WalkForwardConfig = field(default_factory=WalkForwardConfig)
     ranking: RankingConfig = field(default_factory=RankingConfig)
     state_machine: StateMachineConfig = field(default_factory=StateMachineConfig)
     rebalance: RebalanceConfig = field(default_factory=RebalanceConfig)
@@ -148,7 +142,7 @@ class BacktestConfig:
         ranking = RankingConfig(
             loss_type=kwargs.get('ranking_loss_type', 'spearman'),
             score_threshold=kwargs.get('ranking_score_threshold', 0.0),
-            sector_neutral=kwargs.get('sector_neutral', True),
+            sector_neutral=kwargs.get('sector_neutral', False),
         )
         state_machine = StateMachineConfig(
             use_state_machine=kwargs.get('use_state_machine', False),
@@ -175,10 +169,7 @@ class BacktestConfig:
             max_drawdown_kill=kwargs.get('max_drawdown_kill', 0.0),
             regime_multipliers=kwargs.get('regime_multipliers') or {},
         )
-        walk_forward = WalkForwardConfig(
-            use_expanding_window=kwargs.get('use_expanding_window', False),
-        )
-        return cls(ml=ml, ensemble=ensemble, walk_forward=walk_forward,
+        return cls(ml=ml, ensemble=ensemble,
                    ranking=ranking, state_machine=state_machine,
                    rebalance=rebalance, orchestrator=orchestrator, risk=risk)
 
@@ -213,7 +204,6 @@ class BacktestConfig:
             'ensemble_regime_adapt': self.ensemble.regime_adapt,
             'ensemble_max_correlation': self.ensemble.max_correlation,
             'ensemble_diversity_force': self.ensemble.diversity_force,
-            'use_expanding_window': self.walk_forward.use_expanding_window,
             'ranking_loss_type': self.ranking.loss_type,
             'ranking_score_threshold': self.ranking.score_threshold,
             'sector_neutral': self.ranking.sector_neutral,

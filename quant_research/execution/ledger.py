@@ -19,11 +19,10 @@ Known legacy divergences (kept, documented):
 import logging
 import math
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, List, Optional
 
-import numpy as np
 import pandas as pd
 
 from .costs import CostModel
@@ -69,6 +68,7 @@ class Ledger:
         self.history: List[LedgerSnapshot] = []
         self._short_avg: Dict[str, float] = {}
         self._warned_adv: set = set()
+        self._warned_multi_close = False
 
     # ------------------------------------------------------------------
     def reset(self) -> None:
@@ -78,6 +78,7 @@ class Ledger:
         self.fills = []
         self.history = []
         self._short_avg = {}
+        self._warned_adv = set()
 
     # ------------------------------------------------------------------
     def _all_in_price(self, mid: float, adv_usd: float, notional_mid: float,
@@ -112,21 +113,27 @@ class Ledger:
             return None
         mid, adv_usd = resolved
 
-        # Limit guard (legacy semantics).
-        if order.order_type == OrderType.LIMIT and order.limit_price is not None:
-            if order.side == OrderSide.BUY and mid > order.limit_price:
-                return None
-            if order.side == OrderSide.SELL and mid < order.limit_price:
-                return None
-
         rate = self.costs.commission_bps / 1e4
         pos = self.positions.get(order.symbol)
         pos_qty = pos.quantity if pos is not None else 0.0
         quantity = order.quantity
 
+        if order.side == OrderSide.SELL and not self.costs.allow_short:
+            quantity = min(quantity, pos_qty)
+            if quantity <= 0:
+                return None
+
+        px, spread_px, impact_px, slip_px = self._all_in_price(
+            mid, adv_usd, quantity * mid, order.side, order.symbol)
+
+        # Limit orders must respect the all-in executable price, not the mid.
+        if order.order_type == OrderType.LIMIT and order.limit_price is not None:
+            if order.side == OrderSide.BUY and px > order.limit_price:
+                return None
+            if order.side == OrderSide.SELL and px < order.limit_price:
+                return None
+
         if order.side == OrderSide.BUY:
-            px, _, _, _ = self._all_in_price(
-                mid, adv_usd, quantity * mid, order.side, order.symbol)
             cost = quantity * px
             commission = cost * rate
             if cost + commission > self.cash:
@@ -138,12 +145,6 @@ class Ledger:
             self.cash -= (cost + commission)
             self._apply_buy(order.symbol, quantity, px)
         else:
-            if not self.costs.allow_short:
-                quantity = min(quantity, pos_qty)
-                if quantity <= 0:
-                    return None
-            px, _, _, _ = self._all_in_price(
-                mid, adv_usd, quantity * mid, order.side, order.symbol)
             proceeds = quantity * px
             commission = proceeds * rate
             self.cash += (proceeds - commission)
@@ -157,6 +158,9 @@ class Ledger:
             quantity=quantity,
             timestamp=timestamp,
             commission=commission,
+            spread_cost=quantity * spread_px,
+            impact_cost=quantity * impact_px,
+            slippage_cost=quantity * slip_px,
         )
         self.fills.append(fill)
         return fill
@@ -173,10 +177,15 @@ class Ledger:
         pos = self._position(symbol)
         if pos.quantity < 0:
             cover = min(quantity, -pos.quantity)
-            pos.quantity += cover
-            if pos.quantity >= 0:
-                self._short_avg.pop(symbol, None)
+            remaining_short = -pos.quantity - cover
             leftover = quantity - cover
+            if remaining_short > 0:
+                pos.quantity = -remaining_short
+                pos.avg_price = self._short_avg.get(symbol, price)
+            else:
+                pos.quantity = 0.0
+                pos.avg_price = 0.0
+                self._short_avg.pop(symbol, None)
             if leftover > 0:
                 pos.quantity += leftover
                 pos.avg_price = price
@@ -200,11 +209,12 @@ class Ledger:
             old_short = -min(pos.quantity, 0.0)
             new_short = old_short + shortfall
             prev_avg = self._short_avg.get(symbol, price)
-            self._short_avg[symbol] = (
+            avg = (
                 (prev_avg * old_short + price * shortfall) / new_short
                 if new_short > 0 else 0.0)
+            self._short_avg[symbol] = avg
             pos.quantity -= shortfall
-            pos.avg_price = price
+            pos.avg_price = avg
 
     # ------------------------------------------------------------------
     def accrue_borrow(self, prices: Dict[str, float],
@@ -220,6 +230,21 @@ class Ledger:
                 charged += fee
         self.cash -= charged
         return charged
+
+    def accrue_cash_interest(self, days: float = 1.0) -> float:
+        """Charge interest on negative cash balances. Returns total charged."""
+        rate = self.costs.cash_borrow_rate_ann
+        if rate <= 0 or days <= 0 or self.cash >= 0:
+            return 0.0
+        fee = -self.cash * rate * days / 365.0
+        self.cash -= fee
+        return fee
+
+    def accrue_financing(self, prices: Dict[str, float],
+                         days: float = 1.0) -> float:
+        """Accrue short borrow and negative-cash financing in one call."""
+        return (self.accrue_borrow(prices, days)
+                + self.accrue_cash_interest(days))
 
     # ------------------------------------------------------------------
     def _mark_price(self, symbol: str, bar: pd.DataFrame,

@@ -2,7 +2,7 @@
 import logging
 import numpy as np
 import pandas as pd
-from typing import Dict, Any, Optional
+from typing import Dict, Optional
 from dataclasses import dataclass
 from .limits import StrategyLimits
 from .policy import RiskPolicy
@@ -52,7 +52,6 @@ class StrategyRiskMonitor:
         -------
         list of StrategyRiskBreach
         """
-        # max_position_size/max_holding_period_days need position-level data (not enforced here)
         breaches = []
 
         if len(returns) == 0:
@@ -83,7 +82,16 @@ class StrategyRiskMonitor:
             ))
 
         var_95 = self.policy.historical_var(returns, min_obs=20)
-        if var_95 is not None and var_95 < self.limits.max_var_95:
+        if var_95 is None:
+            breaches.append(StrategyRiskBreach(
+                strategy_name=strategy_name,
+                metric='insufficient_observations',
+                value=float(len(returns.dropna())),
+                limit=20.0,
+                severity='warning',
+                message=f"Strategy {strategy_name} VaR95 not computed: fewer than 20 observations",
+            ))
+        elif var_95 < self.limits.max_var_95:
             breaches.append(StrategyRiskBreach(
                 strategy_name=strategy_name,
                 metric='var_95',
@@ -101,8 +109,6 @@ class StrategyRiskMonitor:
             return {}
 
         clean = returns.dropna()
-
-        drawdown = self.policy.drawdown_series(returns)
 
         var_value = self.policy.historical_var(returns, min_obs=20)
         var_95 = var_value if var_value is not None else np.nan

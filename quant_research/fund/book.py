@@ -3,7 +3,6 @@ import logging
 import pandas as pd
 from typing import Dict, Any, Optional, List
 from dataclasses import dataclass, field
-from ..strategies.engine import BaseStrategy
 from ..risk.strategy_risk import StrategyRiskMonitor, StrategyRiskBreach
 from ..risk.book_risk import BookRisk, BookRiskAggregator
 from ..risk.policy import RiskPolicy
@@ -30,6 +29,7 @@ class BookResult:
     book_equity: pd.Series
     book_risk: BookRisk
     strategy_breaches: List[StrategyRiskBreach]
+    failed_strategies: Dict[str, str] = field(default_factory=dict)
 
 
 class StrategyBook:
@@ -89,6 +89,7 @@ class StrategyBook:
         """
         strategy_results = {}
         all_breaches = []
+        failed_strategies: Dict[str, str] = {}
 
         for name, allocation in self._strategies.items():
             if allocation.weight <= 0:
@@ -108,7 +109,8 @@ class StrategyBook:
                     strategy_data = data
 
                 strategy = allocation.strategy_class()
-                result = strategy.run(strategy_data, strategy_capital, **allocation.params)
+                strategy_params = {**kwargs, **allocation.params}
+                result = strategy.run(strategy_data, strategy_capital, **strategy_params)
                 allocation.result = result
 
                 if result and 'returns' in result:
@@ -119,6 +121,7 @@ class StrategyBook:
                     strategy_results[name] = result
 
             except Exception as e:
+                failed_strategies[name] = str(e)
                 logger.error("Strategy %s failed in book %s: %s", name, self.name, e)
 
         book_returns = self._aggregate_returns(strategy_results)
@@ -136,7 +139,8 @@ class StrategyBook:
             book_returns=book_returns,
             book_equity=book_equity,
             book_risk=book_risk,
-            strategy_breaches=all_breaches
+            strategy_breaches=all_breaches,
+            failed_strategies=failed_strategies,
         )
 
     def _aggregate_returns(self, strategy_results: Dict[str, Dict]) -> pd.Series:

@@ -1,8 +1,7 @@
 """Probability of Backtest Overfitting (PBO)"""
 import logging
 import numpy as np
-import pandas as pd
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Tuple
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)

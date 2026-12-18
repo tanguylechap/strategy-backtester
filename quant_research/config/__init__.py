@@ -8,6 +8,7 @@ from .settings import (
     _DummyNorm, DummyStats,
     load_config, load_defaults, load_strategy_config,
     load_composer_config,
+    load_portfolio_config, load_validation_config,
 )
 
 # Initialize and expose dependency flags
@@ -31,7 +32,9 @@ if os.path.isfile(_test_file):
                 "  Fix: chmod go-w on the project directory, or move to a non-world-writable path.",
                 RuntimeWarning, stacklevel=2,
             )
-del _self_path, _project_root, _test_file, _file_stat, _is_world_writable, _is_ntfs_mount
+for _name in ('_self_path', '_project_root', '_test_file', '_file_stat',
+              '_is_world_writable', '_is_ntfs_mount'):
+    globals().pop(_name, None)
 TA_AVAILABLE = _FLAGS.get('TA_AVAILABLE', False)
 SCIPY_AVAILABLE = _FLAGS.get('SCIPY_AVAILABLE', False)
 HMM_AVAILABLE = _FLAGS.get('HMM_AVAILABLE', False)

@@ -20,8 +20,8 @@ logger = logging.getLogger(__name__)
 class FeatureEngineer:
     """Central place for adding technical indicators and ML features to a DataFrame.
 
-    All methods work on a copy of the input DataFrame, so the caller's data
-    is never modified.
+    Copying methods return a new DataFrame; ``add_technical_features`` is
+    explicitly in-place (callers pass a copy they own).
     """
 
     @staticmethod

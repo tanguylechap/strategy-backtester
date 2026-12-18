@@ -1,25 +1,9 @@
 """Strategy registry - single source of truth for strategy metadata."""
 from enum import Enum
-from typing import TYPE_CHECKING, Type
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .engine import (
-        BaseStrategy,
-        BuyAndHoldStrategy,
-        MACrossoverStrategy,
-        RSIStrategy,
-        MeanReversionStrategy,
-        MomentumStrategy,
-        MACDCrossoverStrategy,
-        CompositeAlphaStrategy,
-        LongShortPortfolioStrategy,
-        MLAlphaStrategy,
-        RankingAlphaStrategy,
-    )
-    from .polymarket_strategies import (
-        PolymarketArbStrategy,
-        PolymarketMeanRevStrategy,
-    )
+    pass
 
 # Lazy import to avoid circular dependency
 def _get_strategy_classes():

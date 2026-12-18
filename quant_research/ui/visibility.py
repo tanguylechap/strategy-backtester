@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Union
+from typing import Dict, List
 
 import ipywidgets as widgets
 
@@ -70,7 +70,9 @@ class VisibilityRuleEngine:
     def _applies_to(self, target_name: str, rule: VisibilityRule) -> bool:
         if rule.targets:
             return target_name in rule.targets
-        return True
+        # Never hide/disable the fields that drive a rule; otherwise the user
+        # cannot change the condition to recover the dependent widgets.
+        return target_name not in set(self._collect_fields(rule))
 
     def _evaluate_conditions(self, rule: VisibilityRule) -> bool:
         results = []
@@ -91,7 +93,7 @@ class VisibilityRuleEngine:
     def _evaluate_condition(self, cond: VisibilityCondition) -> bool:
         w = self._widgets.get(cond.field)
         if w is None:
-            return True
+            return False
         val = w.value
         op = cond.operator
         target = cond.value

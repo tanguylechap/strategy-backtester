@@ -6,7 +6,6 @@ from typing import Dict, List, Optional
 from dataclasses import dataclass
 from .limits import BookLimits
 from .policy import RiskPolicy
-from .strategy_risk import StrategyRiskBreach
 from ..config.constants import TRADING_DAYS
 
 logger = logging.getLogger(__name__)
@@ -69,7 +68,6 @@ class BookRiskAggregator:
         -------
         BookRisk
         """
-        # max_correlation is declared in BookLimits but not enforced here (correlation design pending)
         breaches = []
 
         if not strategy_returns:
@@ -135,9 +133,37 @@ class BookRiskAggregator:
                     message=f"Book {book_name} strategy {name} concentration {conc:.4f} exceeds {self.limits.max_concentration}"
                 ))
 
+        if returns_df.shape[1] > 1 and len(returns_df) >= 20:
+            corr = returns_df.corr().values
+            mask = ~np.eye(corr.shape[0], dtype=bool)
+            vals = corr[mask]
+            vals = vals[np.isfinite(vals)]
+            if len(vals) > 0:
+                avg_corr = float(np.mean(vals))
+                if abs(avg_corr) > self.limits.max_correlation:
+                    breaches.append(BookRiskBreach(
+                        book_name=book_name,
+                        metric='correlation',
+                        value=avg_corr,
+                        limit=self.limits.max_correlation,
+                        severity='warning',
+                        message=(f"Book {book_name} avg strategy correlation "
+                                 f"{avg_corr:.4f} exceeds limit "
+                                 f"{self.limits.max_correlation}"),
+                    ))
+
         var_value = self.policy.historical_var(portfolio_returns, min_obs=20)
         var_95 = var_value if var_value is not None else 0
-        if var_value is not None and var_value < self.limits.max_var_95:
+        if var_value is None:
+            breaches.append(BookRiskBreach(
+                book_name=book_name,
+                metric='insufficient_observations',
+                value=float(len(portfolio_returns.dropna())),
+                limit=20.0,
+                severity='warning',
+                message=f"Book {book_name} VaR95 not computed: fewer than 20 observations",
+            ))
+        elif var_value < self.limits.max_var_95:
             breaches.append(BookRiskBreach(
                 book_name=book_name,
                 metric='var_95',

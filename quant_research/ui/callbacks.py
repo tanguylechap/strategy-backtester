@@ -2,13 +2,11 @@
 import logging
 import os
 import traceback
-import itertools
 from datetime import datetime
 from typing import Dict, List, Tuple
 
 logger = logging.getLogger(__name__)
 
-import ipywidgets as widgets
 try:
     from IPython.display import display, HTML, clear_output
 except ImportError:
@@ -20,9 +18,10 @@ import numpy as np
 import matplotlib.pyplot as plt
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from ..data.manager import DataManager
+from ..data.manager import DataManager, default_manager
 from ..analytics.engine import AnalyticsEngine, RiskAnalytics
 from .. import config
+from ..config.constants import TRADING_DAYS
 from ..utils import strip_timezone
 
 
@@ -158,10 +157,7 @@ class CallbacksMixin:
 
             self.data_dict = data_dict
             self.raw_data_dict = raw_data_dict
-            if len(data_dict) == 1:
-                self.data = data_dict[next(iter(data_dict))]
-            else:
-                self.data = None
+            self.data = data_dict[next(iter(data_dict))]
 
             ticker_list = list(self.data_dict.keys())
             self.opt_ticker_dropdown.options = ticker_list
@@ -274,8 +270,10 @@ class CallbacksMixin:
         method = getattr(self, 'regime_method', None)
         method = method.value if method is not None else 'volatility'
         if not (hasattr(self, 'regime_checkbox') and self.regime_checkbox.value):
+            self._effective_regime_method = method
             return regimes_dict, method
         if self.benchmark_data is None or self.benchmark_data.empty:
+            self._effective_regime_method = method
             print("ℹ️ No benchmark data – regime analysis disabled.")
             return regimes_dict, method
         bench_ret = self.benchmark_data.get('Returns').dropna() if self.benchmark_data is not None and 'Returns' in self.benchmark_data.columns else None
@@ -321,6 +319,7 @@ class CallbacksMixin:
             regimes = AnalyticsEngine.classify_regimes(bench_ret, method=method, lookback=20)
             print(f"   ✅ {len(regimes)} entries  unique={list(regimes.unique())}")
         self.benchmark_regimes = regimes
+        self._effective_regime_method = method
         for ticker in tickers:
             regimes_dict[ticker] = regimes
         return regimes_dict, method
@@ -373,6 +372,7 @@ class CallbacksMixin:
             params = self._prepare_strategy_params()
             regimes_dict, method = self._compute_regimes(tickers)
             self.regimes_dict = regimes_dict
+            self._effective_regime_method = method
             regime_multipliers = self._get_regime_multipliers()
 
             try:
@@ -387,6 +387,7 @@ class CallbacksMixin:
                     factor_data=self.factor_data,
                     composite_signal=self.composite_signal,
                     cross_asset_data=self.cross_asset_data,
+                    vix_data=getattr(self, 'vix_data', None),
                     ml_model_type=self.ml_model_type.value,
                     ml_n_estimators=self.ml_n_estimators.value,
                     ml_max_depth=self.ml_max_depth.value,
@@ -418,7 +419,6 @@ class CallbacksMixin:
                     state_min_hold=self.state_min_hold.value,
                     state_entry_threshold=self.state_entry_threshold.value,
                     state_exit_threshold=self.state_exit_threshold.value,
-                    use_expanding_window=self.use_expanding_window.value,
                     target_type=self.target_type.value,
                     ranking_loss_type=self.ranking_loss_type.value,
                     ranking_score_threshold=self.ranking_score_threshold.value,
@@ -455,6 +455,16 @@ class CallbacksMixin:
             self.last_ml_gen = result.get('last_ml_gen')
             self.last_orchestrator_regimes = result.get('last_orchestrator_regimes')
             self.last_orchestrator_raw_returns = result.get('last_orchestrator_raw_returns')
+            self.portfolio_metrics = {}
+            if self.raw_returns is not None and not self.raw_returns.empty:
+                _bench_ret = self.benchmark_data.get('Returns') if self.benchmark_data is not None else None
+                self.portfolio_metrics = AnalyticsEngine.calculate_metrics(
+                    self.raw_returns,
+                    capital * (1 + self.raw_returns).cumprod(),
+                    benchmark_returns=_bench_ret,
+                    risk_free_rate=params.get('risk_free_rate', 0.0),
+                    cost_pct=params.get('cost_pct', 0.0),
+                )
 
             # Monte Carlo
             if self.mc_checkbox.value and self.raw_returns is not None:
@@ -471,13 +481,13 @@ class CallbacksMixin:
             tickers_str = ', '.join(list(self.results_dict.keys())[:5])
             if len(self.results_dict) > 5:
                 tickers_str += f' +{len(self.results_dict) - 5} more'
-            shaves = [d['metrics'].get('sharpe_ratio') for d in self.results_dict.values()]
-            shaves = [s for s in shaves if s is not None and np.isfinite(s)]
-            avg_sharpe = np.mean(shaves) if shaves else 0.0
+            portfolio_sharpe = self.portfolio_metrics.get('sharpe_ratio')
+            if portfolio_sharpe is None or not np.isfinite(portfolio_sharpe):
+                portfolio_sharpe = 0.0
             self.last_run_label.value = (f'<span style="color:#9ca3af;font-size:0.85em;">'
                                          f'Last run: <b>{self.strategy_select.value}</b> | '
                                          f'Tickers: {tickers_str} | '
-                                         f'Avg Sharpe: <b>{avg_sharpe:.2f}</b>'
+                                         f'Portfolio Sharpe: <b>{portfolio_sharpe:.2f}</b>'
                                          f'</span>')
             print("✅ Backtest completed.")
 
@@ -509,11 +519,11 @@ class CallbacksMixin:
             indicators = list(self.indicators_select.value)
 
             if universe_mode:
-                print(f"🔍 Optimisation sur l'univers complet ({len(self.data_dict)} actions)")
+                print(f"🔍 Optimising entire universe ({len(self.data_dict)} tickers)")
                 print(f"   Stratégie : {self.strategy_select.value}")
                 print(f"   Métrique portefeuille : {self.opt_metric.value}")
                 data_dict_copy = {k: v.copy() for k, v in self.data_dict.items()}
-                all_results, best = self.optimisation_runner.grid_search_universe(
+                best, all_results = self.optimisation_runner.grid_search_universe(
                     data_dict_copy, self.strategy_select.value, param_ranges, indicators,
                     self.macd_ind_fast.value, self.macd_ind_slow.value, self.macd_ind_signal.value,
                     self.bb_ind_period.value, self.bb_ind_std.value,
@@ -524,16 +534,15 @@ class CallbacksMixin:
                     self.leverage_cost_input.value / 100.0,
                     self.top_pct.value, self.weighting.value, self.stability_filter.value,
                     self.min_weight_change.value, self.ls_max_weight.value,
-                    self.optimize_weights.value, self.cov_window.value,
                     self.use_market_impact.value, self.market_impact_coef.value,
                     self.max_adv_fraction.value,
                     self.benchmark_data if self.benchmark_data is not None and not self.benchmark_data.empty else None,
                     self.opt_metric.value,
                 )
                 if not all_results:
-                    print("❌ Aucune combinaison valide trouvée.")
+                    print("❌ No valid combinations found.")
                     return
-                print(f"✅ {len(all_results)} combinaisons testées.")
+                print(f"✅ {len(all_results)} combinations tested.")
             else:
                 if self.mode_toggle.value == 'Multi':
                     ticker = self.opt_ticker_dropdown.value
@@ -544,6 +553,11 @@ class CallbacksMixin:
                     print(f"🔍 Optimising single ticker: {ticker}")
                 else:
                     data = self.data
+                    if data is None and self.data_dict:
+                        data = next(iter(self.data_dict.values()))
+                    if data is None or getattr(data, 'empty', True):
+                        print("❌ No data available. Fetch data first.")
+                        return
                     print(f"🔍 Grid search  strategy={self.strategy_select.value}  metric={self.opt_metric.value}")
 
                 bench = self.benchmark_data.get('Returns') if self.benchmark_data is not None else None
@@ -583,6 +597,8 @@ class CallbacksMixin:
                 print(f"ℹ️ Walk-forward using selected ticker: {self.opt_ticker_dropdown.value}")
             elif self.data is not None and not self.data.empty:
                 data = self.data.copy()
+            elif self.data_dict:
+                data = next(iter(self.data_dict.values())).copy()
             else:
                 print("❌ No data available for walk‑forward. Fetch data first.")
                 return
@@ -606,6 +622,9 @@ class CallbacksMixin:
                 self.wf_train.value, self.wf_test.value,
                 self.regime_checkbox.value, self.benchmark_regimes,
             )
+            if not wf_result:
+                print("❌ Walk-forward produced no windows; check train/test windows and available history.")
+                return
             if 'optimization_results' not in self.__dict__ or not self.optimization_results:
                 self.optimization_results = {}
             self.optimization_results['walk_forward'] = wf_result
@@ -666,88 +685,20 @@ class CallbacksMixin:
                     print("❌ No valid regimes after alignment.")
                     return
 
-                try:
-                    mult_values = [float(x.strip())
-                                   for x in self.mult_grid_input.value.split(',')]
-                    if not mult_values: raise ValueError
-                except Exception:
-                    print("⚠️ Invalid multiplier grid. Using default.")
-                    mult_values = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0]
-
-                capital  = self.capital_input.value
-                rf_rate  = self.rf_rate_input.value / 100.0
-                lc       = self.leverage_cost_input.value / 100.0
-                total    = len(mult_values) ** len(unique_regimes)
-
-                cutoff       = max(int(len(raw_rets) * 0.70), 63)
-                train_rets   = raw_rets.iloc[:cutoff]
-                train_regs   = reg_aligned.iloc[:cutoff]
-                test_rets    = raw_rets.iloc[cutoff:]
-                test_regs    = reg_aligned.iloc[cutoff:]
-
-                if len(test_rets) < 21:
-                    print("⚠️ Not enough data for a 70/30 split (need ≥ 90 days total). "
-                          "Running in-sample only — treat results as indicative only.")
-                    train_rets  = raw_rets
-                    train_regs  = reg_aligned
-                    test_rets   = raw_rets
-                    test_regs   = reg_aligned
-                else:
-                    print(f"📅 Train window: {train_rets.index[0].date()} → "
-                          f"{train_rets.index[-1].date()}  ({len(train_rets)} days)")
-                    print(f"📅 Test  window: {test_rets.index[0].date()}  → "
-                          f"{test_rets.index[-1].date()}  ({len(test_rets)} days)")
-
-                print(f"🔍 Testing {total:,} combinations on TRAINING window…")
-                pb = widgets.IntProgress(value=0, max=total, description='Optimising:',
-                                         bar_style='info', layout=widgets.Layout(width='400px'))
-                display(pb)
-
-                best_val, best_combo = -np.inf, None
+                capital = self.capital_input.value
+                rf_rate = self.rf_rate_input.value / 100.0
+                lc = self.leverage_cost_input.value / 100.0
                 metric = self.opt_metric_mult.value
-                rf_d   = rf_rate / 252
-
-                def _score(rets, regs, combo):
-                    ms = pd.Series(1.0, index=rets.index)
-                    for state, mult in zip(unique_regimes, combo):
-                        ms[regs == state] = mult
-                    sc  = rets * ms
-                    if lc > 0:
-                        sc -= lc * (ms - 1).clip(lower=0)
-                    exc = sc - rf_d
-                    vol = sc.std() * np.sqrt(252)
-                    ann = exc.mean() * 252
-                    if metric == 'Sharpe Ratio':
-                        return ann / vol if vol else 0.0
-                    elif metric == 'Sortino Ratio':
-                        dv = exc[exc < 0].std() * np.sqrt(252)
-                        return ann / dv if dv else 0.0
-                    elif metric == 'Calmar Ratio':
-                        cp = (1 + sc).cumprod()
-                        dd = ((cp - cp.cummax()) / cp.cummax()).min()
-                        cg = cp.iloc[-1] ** (252 / len(sc)) - 1
-                        return cg / abs(dd) if dd else 0.0
-                    elif metric == 'CAGR':
-                        return (1 + sc).prod() ** (252 / len(sc)) - 1
-                    return 0.0
-
-                try:
-                    for idx, combo in enumerate(
-                            itertools.product(*([mult_values] * len(unique_regimes)))):
-                        pb.value = idx + 1
-                        val = _score(train_rets, train_regs, combo)
-                        if val > best_val:
-                            best_val, best_combo = val, combo
-                finally:
-                    pb.layout.display = 'none'
+                best_combo, best_val, test_val = self.optimisation_runner.optimize_multipliers(
+                    raw_rets, regimes, self.mult_grid_input.value,
+                    capital, rf_rate, lc, metric,
+                )
 
                 if best_combo is None:
                     print("❌ Optimisation failed.")
                     return
 
-                test_val = _score(test_rets, test_regs, best_combo)
-
-                print(f"\n📊 Best multipliers found on training window:")
+                print("\n📊 Best multipliers found on training window:")
                 for state, mult in zip(unique_regimes, best_combo):
                     print(f"   {state}: {mult:.2f}")
                 print(f"\n  Training {metric}: {best_val:.4f}  (optimised — ignore this)")
@@ -805,7 +756,8 @@ class CallbacksMixin:
                                 mult_series[reg == state] = mult
                             
                             if lc > 0:
-                                mult_series = mult_series - lc * (mult_series - 1).clip(lower=0)
+                                excess = (mult_series - 1.0).clip(lower=0.0)
+                                mult_series = mult_series - (lc / TRADING_DAYS) * excess
                             
                             scaled_returns = raw * mult_series
                             
@@ -947,7 +899,7 @@ class CallbacksMixin:
                 print("❌ Factor data not available."); return
             print("\n" + "="*70); print("  📊  RISK ATTRIBUTION"); print("="*70)
             strat_returns = self.results['returns']
-            required = ['Mkt_RF', 'SMB', 'HML']
+            required = ['mkt_rf', 'smb', 'hml']
             missing = [c for c in required if c not in self.factor_data.columns]
             if missing:
                 print(f"❌ Missing factor columns: {missing}"); return
@@ -1015,8 +967,39 @@ class CallbacksMixin:
             df.to_csv(fname, index=False)
             print(f"✅ Optimisation results exported to: {fname}  ({len(df)} combinations)")
 
+    def run_validation(self, _btn=None):
+        """Run built-in strategy validation on the selected ticker."""
+        with self.validation_output:
+            self.validation_output.clear_output()
+            tickers = list(self.data_dict.keys()) if self.data_dict else []
+            if not tickers:
+                print("❌ No data available. Fetch data first.")
+                return
+            ticker = (self.opt_ticker_dropdown.value
+                      if self.mode_toggle.value == 'Multi'
+                      and getattr(self, 'opt_ticker_dropdown', None) is not None
+                      and self.opt_ticker_dropdown.value in self.data_dict
+                      else tickers[0])
+            data = self.data_dict[ticker] if getattr(self, 'data_dict', None) else self.data
+            if data is None or getattr(data, 'empty', True):
+                print("❌ No data for validation.")
+                return
+            params = self._prepare_strategy_params()
+            bench = (self.benchmark_data.get('Returns')
+                     if self.benchmark_data is not None
+                     and 'Returns' in self.benchmark_data.columns else None)
+            print(f"🧪 Validating {self.strategy_select.value} on {ticker}…")
+            report = self.backtest_runner.validate(
+                self.strategy_select.value, ticker, data,
+                params=params, benchmark_returns=bench)
+            print(f"Overall pass: {report.overall_pass}")
+            for level, payload in [('L1', report.level_1), ('L2', report.level_2),
+                                   ('L3', report.level_3)]:
+                if payload:
+                    print(f"  {level}: pass={payload.get('pass')}")
+
     def _clear_cache(self, _btn):
-        cache_dir = DataManager.CACHE_DIR
+        cache_dir = default_manager.cache_dir
         if os.path.exists(cache_dir):
             # Remove .pkl (legacy) and .parquet files, preserve other files
             for fname in os.listdir(cache_dir):

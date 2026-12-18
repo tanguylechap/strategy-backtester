@@ -2,7 +2,7 @@
 import logging
 import numpy as np
 import pandas as pd
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, List
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.preprocessing import StandardScaler
 from sklearn.model_selection import ParameterGrid
@@ -10,7 +10,7 @@ from ..data.features import FeatureEngineer
 from .. import config
 from ..utils.validation import walk_forward_split
 from .base import (average_ensemble, build_param_grid, fit_scale_pair,
-                   purged_train_val_bounds)
+                   purged_train_val_bounds, purged_train_val_masks)
 from .ensemble import fit_ensemble_models
 from ..utils import strip_timezone
 
@@ -40,7 +40,10 @@ class RankingAlphaGenerator:
                  ensemble_validation_pct=0.2,
                  ensemble_stability_floor=0.1,
                  ranking_loss_type='spearman',
-                 sector_neutral=True):
+                 sector_neutral=False,
+                 sector_map=None,
+                 purge_window=5,
+                 embargo_window=2):
         self.ranking_loss_type       = ranking_loss_type
         self.model_type              = model_type
         self.n_estimators            = n_estimators
@@ -50,6 +53,9 @@ class RankingAlphaGenerator:
         self.ensemble_validation_pct = ensemble_validation_pct
         self.ensemble_stability_floor = ensemble_stability_floor
         self.sector_neutral          = sector_neutral
+        self.sector_map              = dict(sector_map or {})
+        self.purge_window            = max(1, int(purge_window))
+        self.embargo_window          = max(0, int(embargo_window))
         self.model                   = None
         self.feature_names           = None
         self.is_fitted               = False
@@ -72,7 +78,8 @@ class RankingAlphaGenerator:
         Fetch GICS sector for each ticker via yfinance.
         Results are cached to avoid repeated API calls.
         """
-        missing = [t for t in tickers if t not in self._sector_map_cache]
+        missing = [t for t in tickers
+                   if t not in self._sector_map_cache and t not in self.sector_map]
         if missing:
             logger.info("Fetching sector info for %d tickers...", len(missing))
             import yfinance as yf
@@ -85,6 +92,9 @@ class RankingAlphaGenerator:
                         else 'Unknown')
                 except Exception:
                     self._sector_map_cache[ticker] = 'Unknown'
+        for t in tickers:
+            if t in self.sector_map:
+                self._sector_map_cache[t] = self.sector_map[t]
 
         result = {t: self._sector_map_cache.get(t, 'Unknown') for t in tickers}
         known  = sum(1 for v in result.values() if v != 'Unknown')
@@ -275,17 +285,19 @@ class RankingAlphaGenerator:
         # Forward-return labels need a purge gap >= the label horizon, else the
         # validation slice leaks into the test fold. Never fall back to a
         # contiguous split.
-        val_size = max(int(len(X_train) * self.ensemble_validation_pct), 100)
-        purge_size = max(getattr(self, 'forward_days', 1) + 1,
-                         int(val_size * 0.2))
-        train_end, val_start, use_val = purged_train_val_bounds(
-            len(X_train), self.ensemble_validation_pct, 100, purge_size)
+        purge_size = max(1, getattr(self, 'forward_days', 1) + 1)
+        train_mask, val_mask, use_val = purged_train_val_masks(
+            train_index, self.ensemble_validation_pct, 100, purge_size)
 
         if use_val:
-            X_tr, X_val = X_train[:train_end], X_train[val_start:]
-            y_tr, y_val = y_train.iloc[:train_end], y_train.iloc[val_start:]
+            tr_idx = np.flatnonzero(train_mask)
+            val_idx = np.flatnonzero(val_mask)
+            X_tr = X_train.iloc[tr_idx] if hasattr(X_train, 'iloc') else X_train[tr_idx]
+            X_val = X_train.iloc[val_idx] if hasattr(X_train, 'iloc') else X_train[val_idx]
+            y_tr = y_train.iloc[tr_idx]
+            y_val = y_train.iloc[val_idx]
         else:
-            X_tr, X_val = X_train, X_train.iloc[:0]
+            X_tr, X_val = X_train, X_train.iloc[:0] if hasattr(X_train, 'iloc') else X_train[:0]
             y_tr, y_val = y_train, y_train.iloc[:0]
             logger.warning(
                 "Insufficient training rows (%d) for a purged ranking "
@@ -407,9 +419,10 @@ class RankingAlphaGenerator:
         if cross_asset:
             cross_df = pd.DataFrame(index=normalized.index)
             for name, series in cross_asset.items():
-                aligned        = series.reindex(
-                    normalized.index.get_level_values('date'), method='ffill').shift(1)
-                cross_df[name] = aligned.values
+                daily_aligned = series.shift(1).reindex(
+                    normalized.index.get_level_values('date').unique(), method='ffill')
+                cross_df[name] = daily_aligned.reindex(
+                    normalized.index.get_level_values('date')).values
             normalized = normalized.join(cross_df)
 
         return normalized.dropna(how='all')
@@ -530,6 +543,7 @@ class RankingAlphaGenerator:
             y_sc   = (y_train - y_mean) / y_std if y_std > 1e-8 else y_train
 
             model  = self._build_model(tuned_n, tuned_d)
+            window_val_score = None
 
             if isinstance(model, list):
                 pred_sc, weights, diagnostics = self._train_ensemble_ranking(
@@ -540,12 +554,15 @@ class RankingAlphaGenerator:
                     'window': window_idx, 'date': test_date,
                     'weights': weights, 'loss_type': self.ranking_loss_type})
                 if 'rank_scores' in diagnostics:
-                    avg_score = np.mean(list(diagnostics['rank_scores'].values()))
-                    self.val_corrs.append(avg_score)
+                    window_val_score = float(np.mean(
+                        list(diagnostics['rank_scores'].values())))
+                    self.val_corrs.append(window_val_score)
             else:
                 model.fit(X_train_scaled, y_sc)
                 pred_sc = model.predict(X_test_scaled)
 
+            if window_val_score is not None and window_val_score < 0:
+                pred_sc = -pred_sc
             pred = pred_sc * y_std + y_mean if y_std > 1e-8 else pred_sc
             test_index = X_test.index
             scores.loc[test_index] = pred[:len(test_index)]
@@ -555,15 +572,6 @@ class RankingAlphaGenerator:
                 self.model = model[0][1] if model else None
             else:
                 self.model = model
-
-        # Sign correction
-        if self.val_corrs:
-            mean_score = np.mean(self.val_corrs)
-            if mean_score < 0:
-                logger.warning("Mean val score negative (%.3f). Flipping sign.", mean_score)
-                scores = -scores
-            else:
-                logger.info("Mean val score positive (%.3f).", mean_score)
 
         self.is_fitted = True
         return scores.fillna(0.0)
@@ -636,15 +644,18 @@ class RankingAlphaGenerator:
             logger.warning("Not enough dates (%d, need %d).", n_dates, required)
             return pd.Series(0.0, index=common_idx)
 
+        effective_test_window = max(
+            test_window, max(2, getattr(self, 'forward_days', 1)) + 1)
         scores = self.walk_forward_fit_predict(
             features, target,
             train_window=train_window,
-            test_window=test_window,
+            test_window=effective_test_window,
             # Forward-return labels extend `forward_days` into the future:
-            # the purge/embargo gap must cover the label horizon, otherwise
-            # the last training labels leak into the test fold.
-            purge_window=max(5, getattr(self, 'forward_days', 1)),
-            embargo_window=max(2, getattr(self, 'forward_days', 1)))
+            # the purge/embargo gap must cover the label horizon.
+            purge_window=max(self.purge_window,
+                             getattr(self, 'forward_days', 1) + 1),
+            embargo_window=max(self.embargo_window,
+                               getattr(self, 'forward_days', 1)))
 
         # Sector neutralization
         if self.sector_neutral:

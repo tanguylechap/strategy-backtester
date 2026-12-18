@@ -162,13 +162,15 @@ class PolymarketValidator:
             return pd.Series(dtype=float)
 
         syms = _as_list(symbols) or self.spot_symbols
-        rows = []
         try:
             with PolymarketLoader() as loader:
                 for sym in syms:
+                    rows = []
                     for batch in loader.stream_spot(symbol=str(sym).lower(),
                                                     batch_size=5000):
                         rows.extend(batch)
+                    if rows:
+                        break
         except Exception as e:
             logger.warning("Failed to load spot data for %s: %s", syms, e)
             return pd.Series(dtype=float)
@@ -179,7 +181,12 @@ class PolymarketValidator:
         df = pd.DataFrame(rows)
         ts_col = 'timestamp' if 'timestamp' in df.columns else 'ts_ms'
         if ts_col in df.columns:
-            df[ts_col] = pd.to_datetime(df[ts_col], unit='ms')
+            raw_ts = df[ts_col]
+            if pd.api.types.is_numeric_dtype(raw_ts):
+                unit = 'ms' if raw_ts.iloc[0] > 1e11 else 's'
+                df[ts_col] = pd.to_datetime(raw_ts, unit=unit)
+            else:
+                df[ts_col] = pd.to_datetime(raw_ts)
             df = df.sort_values(ts_col).set_index(ts_col)
         price_col = next((c for c in ('close', 'price', 'mid', 'last_price')
                           if c in df.columns), None)
@@ -412,26 +419,39 @@ class PolymarketValidator:
                 logger.warning("  Stress: market %s has zero price volatility", mid)
                 continue
 
-            base_df = result.get('signals')
+            base_df = result.get('input_data')
+            if base_df is None:
+                base_df = result.get('signals')
             if base_df is None or len(base_df) == 0:
-                logger.warning("  Stress: market %s has no signals to rebuild data", mid)
+                logger.warning("  Stress: market %s has no data to rebuild", mid)
                 continue
             base_df = base_df.copy()
+            if 'price' not in base_df.columns and 'Adj Close' not in base_df.columns:
+                base_df['price'] = price.reindex(base_df.index).ffill()
 
             equity = result.get('equity_curve')
             capital = float(equity.iloc[0]) if equity is not None and len(equity) > 0 else 1_000_000
 
             rng = np.random.default_rng(_market_seed(mid))
             n_before = len(worst_drawdowns)
+            shock_scale = sigma * 2.0
+            drift = 0.5 * shock_scale ** 2
+            strat_params = getattr(backtest_result, 'strategy_params', {}) or {}
+            price_in_unit = price.min() >= 0 and price.max() <= 1.0
             for _ in range(n_market_sims):
-                shock_mult = np.exp(np.cumsum(rng.standard_normal(len(price)) * sigma * 2.0))
+                shocks = rng.standard_normal(len(price)) * shock_scale
+                shock_mult = np.exp(np.cumsum(shocks - drift))
                 shocked_price = pd.Series(price.values * shock_mult, index=price.index)
+                if price_in_unit:
+                    shocked_price = shocked_price.clip(0.0, 1.0)
+                else:
+                    shocked_price = shocked_price.clip(lower=0.0)
 
                 shocked_df = base_df.copy()
-                shocked_df['Adj Close'] = shocked_price
-                shocked_df['price'] = shocked_price
+                shocked_df['Adj Close'] = shocked_price.reindex(shocked_df.index).ffill()
+                shocked_df['price'] = shocked_price.reindex(shocked_df.index).ffill()
                 try:
-                    out = strat.run(shocked_df, capital)
+                    out = strat.run(shocked_df, capital, **strat_params)
                 except Exception as e:
                     logger.warning("  Stress: market %s sim failed: %s", mid, e)
                     continue
@@ -456,16 +476,18 @@ class PolymarketValidator:
                     'n_simulations': 0}
 
         max_worst_dd = float(min(worst_drawdowns))
-        p95_worst_dd = float(np.percentile(worst_drawdowns, 5))
-        passes = p95_worst_dd > _STRESS_DD_LIMIT  # p5 must survive the limit
+        p5_worst_dd = float(np.percentile(worst_drawdowns, 5))
+        p95_worst_dd = float(np.percentile(worst_drawdowns, 95))
+        passes = p5_worst_dd > _STRESS_DD_LIMIT  # p5 must survive the limit
 
         result = {
             'pass': passes,
             'worst_case_drawdown': max_worst_dd,
+            'p5_worst_drawdown': p5_worst_dd,
             'p95_worst_drawdown': p95_worst_dd,
             'n_simulations': len(worst_drawdowns),
             'n_markets_tested': markets_tested,
         }
-        logger.info("Stress test: pass=%s (worst dd=%.2f, p95=%.2f, markets=%d)",
-                    passes, max_worst_dd, p95_worst_dd, markets_tested)
+        logger.info("Stress test: pass=%s (worst dd=%.2f, p5=%.2f, markets=%d)",
+                    passes, max_worst_dd, p5_worst_dd, markets_tested)
         return result

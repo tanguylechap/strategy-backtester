@@ -1,7 +1,7 @@
 """Base DataProvider class."""
 import logging
 import pandas as pd
-from typing import Dict, List, Optional, Any
+from typing import Dict, List
 from abc import ABC, abstractmethod
 
 logger = logging.getLogger(__name__)

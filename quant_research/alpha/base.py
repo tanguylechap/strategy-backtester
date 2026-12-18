@@ -81,6 +81,42 @@ def purged_train_val_bounds(n_rows: int, validation_pct: float,
     return train_end, val_start, use_val
 
 
+def purged_train_val_masks(index, validation_pct: float,
+                           min_val_rows: int, purge_size: int):
+    """Date-grouped purged train/validation row masks.
+
+    For MultiIndex (date, ticker) data the split is performed on unique
+    dates and then expanded to rows, so purge_size is measured in trading
+    dates (not individual ticker rows). Returns boolean numpy masks.
+    """
+    if isinstance(index, pd.MultiIndex) and 'date' in index.names:
+        dates = index.get_level_values('date').unique().sort_values()
+        n_dates = len(dates)
+        ticker_level = 'ticker' if 'ticker' in index.names else None
+        n_tickers = (max(1, index.get_level_values(ticker_level).nunique())
+                     if ticker_level else 1)
+        min_val_dates = max(4, int(np.ceil(min_val_rows / n_tickers)))
+        train_end, val_start, use_val = purged_train_val_bounds(
+            n_dates, validation_pct, min_val_dates, int(purge_size))
+        if not use_val:
+            return (np.zeros(len(index), dtype=bool),
+                    np.zeros(len(index), dtype=bool), False)
+        train_dates = set(dates[:train_end])
+        val_dates = set(dates[val_start:])
+        dvals = index.get_level_values('date')
+        return (np.asarray(dvals.isin(train_dates)),
+                np.asarray(dvals.isin(val_dates)), True)
+    n_rows = len(index)
+    train_end, val_start, use_val = purged_train_val_bounds(
+        n_rows, validation_pct, min_val_rows, int(purge_size))
+    train_mask = np.zeros(n_rows, dtype=bool)
+    val_mask = np.zeros(n_rows, dtype=bool)
+    if use_val:
+        train_mask[:train_end] = True
+        val_mask[val_start:] = True
+    return train_mask, val_mask, use_val
+
+
 # ------------------------------------------------------------------
 def build_single_model(model_type: str, n_estimators: int, max_depth: int):
     """Build one unfitted regressor (MLAlphaGenerator's exact spec).

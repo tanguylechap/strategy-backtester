@@ -2,11 +2,13 @@
 import logging
 from typing import Dict, Any, Optional, List
 
+from ..analytics.engine import AnalyticsEngine
+
 logger = logging.getLogger(__name__)
 
 try:
     import ipywidgets as widgets
-    from ipywidgets import VBox, HBox, Output, Layout, Dropdown, IntText, FloatText, Button
+    from ipywidgets import VBox, HBox, Output, Layout, Dropdown, FloatText, Button
     from IPython.display import display, HTML
     IPYWIDGETS_AVAILABLE = True
 except ImportError:
@@ -33,8 +35,11 @@ class FundWidget:
         self.fund_name = fund_name
         self.initial_capital = initial_capital
         self.allocation_methods = allocation_methods or ['equal_weight', 'risk_parity', 'kelly_criterion']
-        self.output = Output()
+        if 'risk_parity' not in self.allocation_methods:
+            self.allocation_methods = ['risk_parity'] + list(self.allocation_methods)
+        self.output = Output() if IPYWIDGETS_AVAILABLE else None
         self._fund = None
+        self._data = None
 
         if IPYWIDGETS_AVAILABLE:
             self._build_widgets()
@@ -92,11 +97,39 @@ class FundWidget:
 
         self.main_layout = HBox([config_box, self.output, self.status_output])
 
+    def attach_fund(self, fund: Any, data: Optional[Dict[str, Any]] = None) -> None:
+        """Attach a MultiStrategyFund instance and optional run data."""
+        self._fund = fund
+        self._data = data
+
     def _on_run_click(self, button) -> None:
         """Handle run button click."""
+        if not IPYWIDGETS_AVAILABLE:
+            return
         with self.status_output:
             self.status_output.clear_output()
-            print("Fund execution started...")
+            if self._fund is None:
+                print("No fund attached. Use attach_fund() first.")
+                return
+            print("Running fund...")
+            try:
+                cfg = self.get_config()
+                if hasattr(self._fund, 'name'):
+                    self._fund.name = cfg['fund_name']
+                if hasattr(self._fund, 'initial_capital'):
+                    self._fund.initial_capital = cfg['initial_capital']
+                if hasattr(self._fund, 'allocation_method'):
+                    self._fund.allocation_method = cfg['allocation_method']
+                limits = cfg.get('fund_limits', {})
+                if getattr(self._fund, '_limits', None) is not None:
+                    if 'max_drawdown' in limits:
+                        self._fund._limits.fund.max_drawdown = limits['max_drawdown']
+                    if 'max_leverage' in limits:
+                        self._fund._limits.fund.max_leverage = limits['max_leverage']
+                result = self._fund.run(self._data or {})
+                self.display_results(result)
+            except Exception as exc:
+                print(f"Fund run failed: {exc}")
 
     def display(self) -> None:
         """Display the widget."""
@@ -137,10 +170,12 @@ class FundWidget:
             if hasattr(fund_result, 'fund_returns'):
                 returns = fund_result.fund_returns
                 if len(returns) > 0:
-                    total_return = (1 + returns).prod() - 1
-                    annual_return = (1 + total_return) ** (252 / len(returns)) - 1
-                    annual_vol = returns.std() * (252 ** 0.5)
-                    sharpe = annual_return / annual_vol if annual_vol > 0 else 0
+                    _m = AnalyticsEngine.calculate_metrics(
+                        returns, (1 + returns).cumprod())
+                    total_return = _m.get('total_return', 0.0)
+                    annual_return = _m.get('cagr', 0.0)
+                    annual_vol = _m.get('annual_volatility', 0.0)
+                    sharpe = _m.get('sharpe_ratio', 0.0)
 
                     html = f"""
                     <div style="padding: 10px; background: #f8f9fa; border-radius: 5px;">

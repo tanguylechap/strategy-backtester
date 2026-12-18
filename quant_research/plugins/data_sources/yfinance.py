@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Dict, List
 
 import pandas as pd
 
 from quant_research.core.plugin_base import DataProviderPlugin
 from quant_research.core.registry import register
 from quant_research.core.schema_types import ParamDef
-from quant_research.data.manager import DataManager
+from quant_research.data.yfinance_provider import YFinanceProvider as _CoreYFinanceProvider
 
 
 @register
@@ -28,23 +28,20 @@ class YFinanceProvider(DataProviderPlugin):
               start_date: str,
               end_date: str,
               **params) -> Dict[str, pd.DataFrame]:
-        result = {}
-        for t in tickers:
-            df = DataManager.fetch_stock_data(
-                t, start_date, end_date,
-                use_cache=params.get("use_cache", True),
-                verbose=params.get("verbose", False),
-                max_return_cap=params.get("max_return_cap", 0.5),
-            )
-            if df is not None and not df.empty:
-                result[t] = df
-        return result
+        provider = _CoreYFinanceProvider(cache_dir=params.get("cache_dir"))
+        return provider.fetch(
+            tickers, start_date, end_date,
+            use_cache=params.get("use_cache", True),
+            verbose=params.get("verbose", False),
+            max_return_cap=params.get("max_return_cap", 0.5),
+        )
 
     def fetch_benchmark(self, ticker: str,
                         start_date: str,
                         end_date: str,
                         **params) -> pd.DataFrame:
-        return DataManager.fetch_benchmark_data(
+        provider = _CoreYFinanceProvider(cache_dir=params.get("cache_dir"))
+        return provider.fetch_benchmark(
             ticker, start_date, end_date,
             use_cache=params.get("use_cache", True),
             verbose=params.get("verbose", False),

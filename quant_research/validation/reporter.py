@@ -1,10 +1,8 @@
 """Validation results formatting and reporting."""
 import json
 import logging
-import numpy as np
 import pandas as pd
-from typing import Dict, List, Any, Optional
-from dataclasses import dataclass, field, asdict
+from typing import List
 
 from .runner import ValidationReport
 

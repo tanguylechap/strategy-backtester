@@ -1,5 +1,6 @@
 """Shared configuration, warning filters, and library-availability flags."""
 import os
+from copy import deepcopy
 import logging
 import warnings
 import threading
@@ -36,7 +37,7 @@ def load_config(name: str) -> dict:
         now = time.time()
         if name in _CONFIG_CACHE:
             if now - _CONFIG_CACHE_TIMESTAMPS.get(name, 0) < _CONFIG_CACHE_TTL:
-                return _CONFIG_CACHE[name]
+                return deepcopy(_CONFIG_CACHE[name])
             # Expired — clear so we reload
             _CONFIG_CACHE.pop(name, None)
             _CONFIG_CACHE_TIMESTAMPS.pop(name, None)
@@ -53,7 +54,7 @@ def load_config(name: str) -> dict:
                 cfg = yaml.safe_load(f) or {}
                 _CONFIG_CACHE[name] = cfg
                 _CONFIG_CACHE_TIMESTAMPS[name] = now
-                return cfg
+                return deepcopy(cfg)
         except Exception as e:
             logging.getLogger(__name__).warning("Failed to load config '%s': %s", name, e)
             return {}
@@ -64,6 +65,14 @@ def load_defaults() -> dict:
 def load_strategy_config(name: str) -> dict:
     name = name.removesuffix('.yaml').removesuffix('.yml')
     return load_config(os.path.join('strategies', f'{name}.yaml'))
+
+def load_portfolio_config() -> dict:
+    return load_config('portfolio.yaml')
+
+
+def load_validation_config() -> dict:
+    return load_config('validation.yaml')
+
 
 def load_composer_config(name: str) -> dict:
     """Load a composer pipeline YAML config from config/composers/."""

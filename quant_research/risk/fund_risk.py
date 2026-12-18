@@ -1,5 +1,4 @@
 """Fund-level risk management."""
-import numpy as np
 import pandas as pd
 from typing import Dict, List, Optional
 from dataclasses import dataclass
@@ -72,7 +71,6 @@ class FundRiskManager:
         -------
         FundRisk
         """
-        # min_liquidity_ratio is declared in FundLimits but cannot be enforced from returns/weights alone (needs position-level data)
         breaches = []
 
         if not book_returns:
@@ -140,7 +138,15 @@ class FundRiskManager:
 
         var_value = self.policy.historical_var(portfolio_returns, min_obs=20)
         var_95 = var_value if var_value is not None else 0
-        if var_95 < self.limits.max_var_95:
+        if var_value is None:
+            breaches.append(FundRiskBreach(
+                metric='insufficient_observations',
+                value=float(len(portfolio_returns.dropna())),
+                limit=20.0,
+                severity='warning',
+                message="Fund VaR95 not computed: fewer than 20 observations",
+            ))
+        elif var_value < self.limits.max_var_95:
             breaches.append(FundRiskBreach(
                 metric='var_95',
                 value=var_95,

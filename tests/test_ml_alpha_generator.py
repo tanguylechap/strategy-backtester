@@ -139,14 +139,11 @@ class TestMLAlphaGeneratorWalkForward:
         gen = MLAlphaGenerator(model_type='rf', n_estimators=10, max_depth=3,
                                 use_ensemble=False)
         features, target = features_and_target
-        try:
-            signal = gen.walk_forward_fit_predict(
-                features, target, train_window=500, test_window=21)
-            assert isinstance(signal, pd.Series)
-            assert gen.is_fitted
-            assert len(signal) == len(features)
-        except (ImportError, ValueError) as e:
-            pytest.skip(f"RF walk_forward failed: {e}")
+        signal = gen.walk_forward_fit_predict(
+            features, target, train_window=500, test_window=21)
+        assert isinstance(signal, pd.Series)
+        assert gen.is_fitted
+        assert len(signal) == len(features)
 
     def test_walk_forward_not_enough_data(self, features_and_target):
         gen = MLAlphaGenerator(model_type='rf', n_estimators=10, use_ensemble=False)
@@ -160,9 +157,6 @@ class TestMLAlphaGeneratorWalkForward:
         gen = MLAlphaGenerator(model_type='rf', n_estimators=10, max_depth=3,
                                 use_ensemble=False)
         features, target = features_and_target
-        try:
-            signal = gen.walk_forward_fit_predict(
-                features, target, train_window=500, test_window=21)
-            assert signal.notna().sum() > 0
-        except (ImportError, ValueError) as e:
-            pytest.skip(f"RF walk_forward failed: {e}")
+        signal = gen.walk_forward_fit_predict(
+            features, target, train_window=500, test_window=21)
+        assert signal.notna().sum() > 0

@@ -6,7 +6,7 @@ there is one source of truth for both configuration and math.
 """
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional
 
 import numpy as np
 import pandas as pd
@@ -41,8 +41,21 @@ class RiskPolicy:
     dataclass, and defaults to an independent copy of ``DEFAULT_LIMITS``.
     """
 
-    def __init__(self, limits: Optional[LimitConfig] = None):
-        self.limits = limits if limits is not None else deepcopy(DEFAULT_LIMITS)
+    def __init__(self, limits=None):
+        if isinstance(limits, RiskPolicy):
+            limits = limits.limits
+        elif isinstance(limits, StrategyLimits):
+            limits = LimitConfig(strategy=limits)
+        elif isinstance(limits, BookLimits):
+            limits = LimitConfig(book=limits)
+        elif isinstance(limits, FundLimits):
+            limits = LimitConfig(fund=limits)
+        elif limits is None:
+            limits = deepcopy(DEFAULT_LIMITS)
+        elif not isinstance(limits, LimitConfig):
+            raise TypeError(
+                f"Unsupported risk policy/limits type: {type(limits).__name__}")
+        self.limits = limits
 
     @classmethod
     def from_any(cls, value=None) -> "RiskPolicy":
@@ -67,7 +80,8 @@ class RiskPolicy:
     # -- shared risk-metric primitives (legacy semantics) ---------------
     @staticmethod
     def drawdown_series(returns: pd.Series) -> pd.Series:
-        cumulative = (1 + returns).cumprod()
+        clean = returns.dropna()
+        cumulative = (1 + clean).cumprod()
         peak = cumulative.expanding().max()
         return (cumulative - peak) / peak
 

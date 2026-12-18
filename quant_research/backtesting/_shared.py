@@ -1,10 +1,11 @@
 """Shared helper functions used by both BacktestRunner and PluginBacktestRunner."""
 import logging
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict
 
 import pandas as pd
 
 from ..analytics.engine import AnalyticsEngine
+from ..config.constants import TRADING_DAYS
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +106,25 @@ def process_single_ticker(ticker, data, capital, strategy, params,
     if not res:
         logger.warning("Strategy failed for %s.", ticker)
         return None
+
+    effective_leverage_cost = float(
+        leverage_cost if leverage_cost not in (None, 0, 0.0)
+        else params.get('leverage_cost', 0.0) or 0.0)
+    if effective_leverage_cost > 0:
+        signals = res.get('signals')
+        gross = None
+        if isinstance(signals, pd.DataFrame) and not signals.empty:
+            if 'Signal' in signals.columns:
+                gross = signals['Signal'].astype(float).abs()
+            else:
+                gross = signals.select_dtypes(include='number').abs().sum(axis=1)
+        elif isinstance(signals, pd.Series):
+            gross = signals.astype(float).abs()
+        if gross is not None:
+            gross = gross.reindex(res['returns'].index).fillna(0.0)
+            charge = (effective_leverage_cost / TRADING_DAYS) * (gross - 1.0).clip(lower=0.0)
+            res['returns'] = res['returns'] - charge
+            res['equity_curve'] = capital * (1 + res['returns']).cumprod()
 
     res['raw_returns'] = res['returns'].copy()
 

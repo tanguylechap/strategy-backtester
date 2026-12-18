@@ -18,7 +18,7 @@ class YFinanceProvider(DataProvider):
     """
 
     def __init__(self, cache_dir: Optional[str] = None):
-        self._manager = DataManager(cache_dir=cache_dir)
+        self._manager = DataManager(cache_dir=cache_dir or "cache")
 
     def fetch(self, symbols: List[str], start_date: str, end_date: str,
               **kwargs) -> Dict[str, pd.DataFrame]:
@@ -40,12 +40,26 @@ class YFinanceProvider(DataProvider):
         data = {}
         for symbol in symbols:
             try:
-                df = self._manager.fetch_stock_data(symbol, start_date, end_date)
+                df = self._manager._fetch_stock_data(
+                    symbol, start_date, end_date,
+                    use_cache=kwargs.get('use_cache', True),
+                    verbose=kwargs.get('verbose', False),
+                    max_return_cap=kwargs.get('max_return_cap', 0.5),
+                )
                 if df is not None and not df.empty:
                     data[symbol] = df
             except Exception as e:
                 logger.warning("Failed to fetch %s: %s", symbol, e)
         return data
+
+    def fetch_benchmark(self, ticker: str, start_date: str, end_date: str,
+                        **kwargs) -> pd.DataFrame:
+        return self._manager._fetch_benchmark_data(
+            ticker, start_date, end_date,
+            use_cache=kwargs.get('use_cache', True),
+            verbose=kwargs.get('verbose', False),
+            max_return_cap=kwargs.get('max_return_cap', 0.5),
+        )
 
     def get_universe(self, **kwargs) -> List[str]:
         """Get default equity universe."""

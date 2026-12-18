@@ -4,6 +4,7 @@ import pandas as pd
 import numpy as np
 from typing import Dict, Optional, Any
 from dataclasses import dataclass
+from ..analytics.engine import AnalyticsEngine
 
 logger = logging.getLogger(__name__)
 
@@ -51,48 +52,32 @@ class FundReporter:
         if period and period.end_date:
             fund_returns = fund_returns[fund_returns.index <= period.end_date]
 
+        fund_returns = fund_returns.dropna()
         if len(fund_returns) == 0:
             return {}
 
-        cumulative = (1 + fund_returns).cumprod()
-        total_return = cumulative.iloc[-1] - 1
-
-        annual_return = (1 + total_return) ** (self.trading_days / len(fund_returns)) - 1
-        annual_vol = fund_returns.std() * np.sqrt(self.trading_days)
-        sharpe = (annual_return - self.risk_free_rate) / annual_vol if annual_vol > 0 else 0
-
-        peak = cumulative.expanding().max()
-        drawdown = (cumulative - peak) / peak
-        max_drawdown = drawdown.min()
-
-        calmar = annual_return / abs(max_drawdown) if max_drawdown != 0 else (np.inf if annual_return > 0 else 0)
-
-        rf_daily = (1 + self.risk_free_rate) ** (1 / self.trading_days) - 1
-        excess_returns = fund_returns - rf_daily
-        downside_sq = np.where(excess_returns < 0, excess_returns, 0.0) ** 2
-        sortino_vol = np.sqrt(np.mean(downside_sq)) * np.sqrt(self.trading_days)
-        sortino = (annual_return - self.risk_free_rate) / sortino_vol if sortino_vol > 0 else 0
-
-        var_95 = np.percentile(fund_returns, 5)
-        var_99 = np.percentile(fund_returns, 1)
-
-        positive_days = (fund_returns > 0).sum()
-        win_rate = positive_days / len(fund_returns)
-
+        equity = (1 + fund_returns).cumprod()
+        metrics = AnalyticsEngine.calculate_metrics(
+            fund_returns, equity,
+            risk_free_rate=self.risk_free_rate,
+            annualization_factor=self.trading_days,
+        )
+        if not metrics:
+            return {}
         return {
-            'total_return': total_return,
-            'annual_return': annual_return,
-            'annual_volatility': annual_vol,
-            'sharpe_ratio': sharpe,
-            'sortino_ratio': sortino,
-            'calmar_ratio': calmar,
-            'max_drawdown': max_drawdown,
-            'var_95': var_95,
-            'var_99': var_99,
-            'win_rate': win_rate,
-            'trading_days': len(fund_returns),
-            'positive_days': positive_days,
-            'negative_days': len(fund_returns) - positive_days,
+            'total_return': metrics.get('total_return', 0.0),
+            'annual_return': metrics.get('cagr', 0.0),
+            'annual_volatility': metrics.get('annual_volatility', 0.0),
+            'sharpe_ratio': metrics.get('sharpe_ratio', 0.0),
+            'sortino_ratio': metrics.get('sortino_ratio', 0.0),
+            'calmar_ratio': metrics.get('calmar_ratio', 0.0),
+            'max_drawdown': metrics.get('max_drawdown', 0.0),
+            'var_95': metrics.get('var_95', 0.0),
+            'var_99': metrics.get('var_99', 0.0),
+            'win_rate': metrics.get('win_rate', 0.0),
+            'trading_days': metrics.get('total_days', len(fund_returns)),
+            'positive_days': metrics.get('positive_days', 0),
+            'negative_days': metrics.get('negative_days', 0),
         }
 
     def generate_monthly_returns(self, fund_returns: pd.Series) -> pd.DataFrame:

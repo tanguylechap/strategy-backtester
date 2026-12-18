@@ -11,7 +11,6 @@ params:
   ranking_score_threshold: 0.0
   sector_neutral: true
   rebalance_freq: "W"
-  ls_rebalance_freq: "ME"
   ml_train_window: 504
   ml_test_window: 21
   ml_purge_window: 10
@@ -22,13 +21,4 @@ params:
   state_min_hold: 5
   state_entry_threshold: 0.3
   state_exit_threshold: 0.15
-  use_expanding_window: false
   target_type: "vol_adj_21d"
-risk:
-  vol_target: 0.15
-  max_drawdown: -0.20
-  kelly_fraction: 0.5
-validation:
-  level: 3
-  min_oos_sharpe: 1.0
-  max_pbo: 0.3

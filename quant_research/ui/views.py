@@ -299,7 +299,7 @@ class ViewsMixin:
         print(f"  Strategy : {strategy}")
         print(f"  Metric   : {metric}")
         if universe_mode:
-            print(f"  Mode     : Portefeuille global (univers complet)")
+            print("  Mode     : Equal-weight universe portfolio")
         if 'param3' in best and best['param3'] is not None:
             print(f"  Best P1  : {best['param1']}   Best P2: {best['param2']}   Best P3: {best['param3']}")
         else:
@@ -316,9 +316,9 @@ class ViewsMixin:
             print(f"\n  {'Rank':>4} {'P1':>6} {'P2':>6} {metric:>14}")
             for i, r in enumerate(top5, 1):
                 print(f"  {i:>4} {r['param1']:>6} {r['param2']:>6} {r['metric']:>14.4f}")
-        if 'walk_forward' in self.optimization_results:
+        if self.optimization_results.get('walk_forward'):
             wf = self.optimization_results['walk_forward']
-            print(f"\n  🔄 Walk-Forward  ({wf['n_windows']} windows)")
+            print(f"\n  🔄 Walk-Forward  ({wf.get('n_windows', 0)} windows)")
             print("  " + "-" * 40)
             fm = wf.get('formatted_metrics', {})
             for k, v in fm.items():
@@ -536,6 +536,17 @@ class ViewsMixin:
         print("\n" + "=" * 70)
         print("  📈  PORTFOLIO SUMMARY")
         print("=" * 70)
+        pm = getattr(self, 'portfolio_metrics', None) or {}
+        if pm:
+            fmt = AnalyticsEngine.format_metrics(pm)
+            for label, key in [('Portfolio Total Return', 'Total Return'),
+                               ('Portfolio CAGR', 'Cagr'),
+                               ('Portfolio Volatility', 'Annual Volatility'),
+                               ('Portfolio Sharpe', 'Sharpe Ratio'),
+                               ('Portfolio Max Drawdown', 'Max Drawdown')]:
+                if key.title() in fmt:
+                    print(f"  {label:<26} {fmt[key.title()]}")
+            print("-" * 70)
         print(self._build_summary_df().to_string(index=False))
 
     def _display_multi_equity_overlay(self):
@@ -648,7 +659,7 @@ class ViewsMixin:
         print("  📊  MARKET REGIME ANALYSIS")
         print("=" * 70)
 
-        method = self.regime_method.value
+        method = getattr(self, '_effective_regime_method', None) or self.regime_method.value
 
         if method == 'hmm':
             ticker = self.current_ticker

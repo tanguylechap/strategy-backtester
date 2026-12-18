@@ -1,7 +1,7 @@
 """Multi-Strategy Fund - top-level orchestrator."""
 import logging
 import pandas as pd
-from typing import Dict, Any, Optional, List
+from typing import Dict, Optional, List
 from dataclasses import dataclass, field
 from datetime import datetime
 from .book import StrategyBook, BookResult
@@ -28,6 +28,7 @@ class FundResult:
     fund_risk: FundRisk
     rebalance_signals: Dict[str, RebalanceSignal]
     failed_books: Dict[str, str] = field(default_factory=dict)
+    is_in_sample: bool = True
 
 
 class MultiStrategyFund:
@@ -88,6 +89,9 @@ class MultiStrategyFund:
     def run(self, data: Dict[str, Dict[str, pd.DataFrame]],
             **kwargs) -> FundResult:
         """Run the fund.
+
+        Portfolio weights are computed once over the supplied history and are
+        therefore in-sample (`FundResult.is_in_sample=True`; see LIMITATIONS.md).
 
         Each book is executed exactly ONCE at a reference capital of
         ``initial_capital / n_books`` (``initial_capital`` if no books).
@@ -158,7 +162,8 @@ class MultiStrategyFund:
 
         fund_risk = self._fund_risk_manager.check(
             book_returns,
-            adjusted_allocation.weights
+            adjusted_allocation.weights,
+            benchmark_returns=kwargs.get('benchmark_returns'),
         )
 
         current_date: Optional[datetime] = kwargs.get('current_date')

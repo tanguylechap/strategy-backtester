@@ -1,38 +1,7 @@
-# Portfolio-level risk budgets and constraints
-# Used by risk gates and portfolio optimizer
-
+# Portfolio-level risk limits consumed by PortfolioRiskModel / PortfolioConstructor.
+# Other portfolio controls (pods, fees, tail hedges, orchestrator) are not implemented.
 portfolio:
-  # Portfolio-level risk limits
   vol_target: 0.15
   max_leverage: 1.0
   max_concentration: 0.25
   max_correlation: 0.7
-  max_sector_exposure: 0.30
-  max_single_position: 0.10
-
-  # Kill switches
-  max_drawdown_kill: 0.0
-  max_daily_loss: 0.0
-  max_drawdown_duration: 0
-
-  # Rebalancing
-  rebalance_frequency: "W"
-  min_weight_change: 0.001
-
-  # Tail hedging
-  tail_hedge_allocation: 0.0
-  crisis_correlation_limit: 0.8
-
-  # Strategy allocation constraints
-  max_strategies: 10
-  min_strategy_weight: 0.01
-  max_strategy_weight: 0.4
-
-orchestrator:
-  objective_type: "kelly"  # "kelly" | "sharpe"
-  lookback: 252
-  max_weight: 0.4
-  rebalance_freq: 21
-  window_type: "sliding"
-  degradation_window: 126
-  degradation_sharpe_threshold: -0.3

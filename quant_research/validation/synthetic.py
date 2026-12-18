@@ -2,7 +2,7 @@
 import logging
 import numpy as np
 import pandas as pd
-from typing import Dict, Any, Callable
+from typing import Dict, Callable
 from dataclasses import dataclass
 try:
     from arch import arch_model

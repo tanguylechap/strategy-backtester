@@ -4,11 +4,3 @@ params:
   macd_fast: 12
   macd_slow: 26
   macd_signal: 9
-risk:
-  vol_target: 0.15
-  max_drawdown: -0.25
-  kelly_fraction: 0.5
-validation:
-  level: 1
-  min_oos_sharpe: 0.5
-  max_pbo: 0.7

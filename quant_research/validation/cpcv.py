@@ -4,8 +4,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 from itertools import combinations
-from typing import List, Tuple, Dict, Any, Callable, Optional
-from ..utils.validation import walk_forward_split
+from typing import List, Tuple, Dict, Callable
 from ..config.constants import TRADING_DAYS
 
 logger = logging.getLogger(__name__)
@@ -44,14 +43,19 @@ class CPCVValidator:
             raw_train_parts = []
             raw_test_parts = []
 
+            guard = self.purge_days + self.embargo_days
             for i in range(self.n_splits):
                 fold = fold_ranges[i]
                 if i in test_set:
                     raw_test_parts.append(fold)
                 else:
-                    if i < self.n_splits - 1 and (i + 1) in test_set:
-                        fold = fold[:-(self.purge_days + self.embargo_days)]
-                    raw_train_parts.append(fold)
+                    if guard > 0:
+                        if i < self.n_splits - 1 and (i + 1) in test_set:
+                            fold = fold[:max(0, len(fold) - guard)]
+                        if i > 0 and (i - 1) in test_set:
+                            fold = fold[guard:]
+                    if len(fold) > 0:
+                        raw_train_parts.append(fold)
 
             if raw_train_parts and raw_test_parts:
                 train_combined = raw_train_parts[0]
@@ -75,9 +79,6 @@ class CPCVValidator:
         metric: str = 'sharpe_ratio'
     ) -> 'CPCVResult':
         """Run strategy on all CPCV paths, return aggregated results."""
-        from ..backtesting.runner import BacktestRunner
-        runner = BacktestRunner()
-
         paths = self.generate_paths(data.index)
         path_results = []
 

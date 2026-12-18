@@ -2,7 +2,7 @@
 import logging
 import numpy as np
 import pandas as pd
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 from .. import config
 from ..utils import strip_timezone
 from ..config.constants import TRADING_DAYS
@@ -34,14 +34,19 @@ class AnalyticsEngine:
         risk_free_rate: float = 0.0,
         cost_pct: float = 0.0,
         n_trials: int = 1,
+        annualization_factor: float = TRADING_DAYS,
     ) -> Dict[str, Any]:
         """Calculate all performance metrics including advanced quantitative measures."""
         if returns.empty or equity_curve.empty:
             return {}
+        td = float(annualization_factor) if annualization_factor and annualization_factor > 0 else float(TRADING_DAYS)
 
         # ----- Strip timezone from all series -----
         returns = strip_timezone(returns)
         equity_curve = strip_timezone(equity_curve)
+        returns = returns.dropna()
+        if returns.empty:
+            return {}
 
         if benchmark_returns is not None and not benchmark_returns.empty:
             benchmark_returns = strip_timezone(benchmark_returns)
@@ -54,23 +59,25 @@ class AnalyticsEngine:
                         trades[col] = trades[col].dt.tz_convert('UTC').dt.tz_localize(None)
 
         # ---- Basic metrics ----
-        start_val = equity_curve.iloc[0]
-        total_return = (equity_curve.iloc[-1] / start_val - 1) if start_val != 0 else 0.0
-        total_days   = len(returns)
-        years        = total_days / TRADING_DAYS
-
-        cagr       = ((equity_curve.iloc[-1] / start_val) ** (1 / years) - 1
-                      if years > 0 and start_val != 0 else 0.0)
+        total_days = len(returns)
+        years = total_days / td
+        total_return = float((1 + returns).prod() - 1)
+        if total_return <= -1:
+            cagr = -1.0
+        elif years > 0:
+            cagr = (1 + total_return) ** (1 / years) - 1
+        else:
+            cagr = 0.0
 
         rf_annual  = risk_free_rate
-        rf_daily   = (1 + rf_annual) ** (1 / TRADING_DAYS) - 1
+        rf_daily   = (1 + rf_annual) ** (1 / td) - 1
         excess_returns   = returns - rf_daily
         avg_excess_daily = excess_returns.mean()
-        annual_excess    = avg_excess_daily * TRADING_DAYS
-        annual_vol = returns.std(ddof=1) * np.sqrt(TRADING_DAYS)
+        annual_excess    = avg_excess_daily * td
+        annual_vol = returns.std(ddof=1) * np.sqrt(td)
 
         downside_sq = np.where(excess_returns < 0, excess_returns, 0.0) ** 2
-        downside_vol = np.sqrt(downside_sq.mean()) * np.sqrt(TRADING_DAYS)
+        downside_vol = np.sqrt(downside_sq.mean()) * np.sqrt(td)
         # Undefined (zero downside deviation) -> NaN, not 0.0.
         sortino = annual_excess / downside_vol if downside_vol > 0 else np.nan
 
@@ -85,15 +92,18 @@ class AnalyticsEngine:
 
         calmar   = cagr / abs(max_dd) if max_dd != 0 else 0.0
         active_days = len(returns)
+        daily_win_rate = (returns > 0).sum() / active_days if active_days > 0 else 0.0
+        trade_win_rate = np.nan
         if trades is not None and not trades.empty and 'Net_Return' in trades.columns:
             winning_trades = (trades['Net_Return'] > 0).sum()
             total_trades   = len(trades)
-            win_rate       = winning_trades / total_trades if total_trades > 0 else 0.0
+            trade_win_rate = winning_trades / total_trades if total_trades > 0 else 0.0
+            win_rate       = trade_win_rate
             gross_profit   = trades.loc[trades['Net_Return'] > 0, 'Net_Return'].sum()
             gross_loss     = abs(trades.loc[trades['Net_Return'] < 0, 'Net_Return'].sum())
             profit_factor  = gross_profit / gross_loss if gross_loss > 0 else float('inf')
         else:
-            win_rate    = (returns > 0).sum() / active_days if active_days > 0 else 0.0
+            win_rate    = daily_win_rate
             gross_profit = returns[returns > 0].sum()
             gross_loss   = abs(returns[returns < 0].sum())
             profit_factor = gross_profit / gross_loss if gross_loss > 0 else float('inf')
@@ -108,26 +118,29 @@ class AnalyticsEngine:
                 bench      = benchmark_returns.ffill()
                 common_idx = returns.index.intersection(bench.index)
                 if len(common_idx) > 10:
-                    ar = excess_returns.loc[common_idx].values
-                    ab = (bench.loc[common_idx] - rf_daily).values
-                    try:
-                        from scipy import stats as _stats
-                        slope, intercept, r_value, _, _ = _stats.linregress(ab, ar)
-                        beta      = slope
-                        alpha     = intercept * TRADING_DAYS
-                        r_squared = r_value ** 2
-                    except ImportError:
-                        slope, intercept = np.polyfit(ab, ar, 1)
-                        beta  = slope
-                        alpha = intercept * TRADING_DAYS
-                        y_pred  = slope * ab + intercept
-                        ss_res  = np.sum((ar - y_pred) ** 2)
-                        ss_tot  = np.sum((ar - np.mean(ar)) ** 2)
-                        r_squared = 1 - (ss_res / ss_tot) if ss_tot != 0 else 0.0
-                    # Guard against degenerate values
-                    alpha     = 0.0    if (np.isnan(alpha)     or np.isinf(alpha))     else alpha
-                    beta      = 1.0    if (np.isnan(beta)      or np.isinf(beta))      else beta
-                    r_squared = 0.0    if (np.isnan(r_squared) or np.isinf(r_squared)) else r_squared
+                    ar_s = excess_returns.loc[common_idx]
+                    ab_s = bench.loc[common_idx] - rf_daily
+                    valid = ar_s.notna() & ab_s.notna()
+                    ar = ar_s[valid].values
+                    ab = ab_s[valid].values
+                    if len(ar) > 10:
+                        try:
+                            from scipy import stats as _stats
+                            slope, intercept, r_value, _, _ = _stats.linregress(ab, ar)
+                            beta      = slope
+                            alpha     = intercept * td
+                            r_squared = r_value ** 2
+                        except ImportError:
+                            slope, intercept = np.polyfit(ab, ar, 1)
+                            beta  = slope
+                            alpha = intercept * td
+                            y_pred  = slope * ab + intercept
+                            ss_res  = np.sum((ar - y_pred) ** 2)
+                            ss_tot  = np.sum((ar - np.mean(ar)) ** 2)
+                            r_squared = 1 - (ss_res / ss_tot) if ss_tot != 0 else 0.0
+                        alpha     = 0.0 if (np.isnan(alpha) or np.isinf(alpha)) else alpha
+                        beta      = 1.0 if (np.isnan(beta) or np.isinf(beta)) else beta
+                        r_squared = 0.0 if (np.isnan(r_squared) or np.isinf(r_squared)) else r_squared
             except Exception:
                 alpha, beta, r_squared = 0.0, 1.0, 0.0
 
@@ -148,15 +161,22 @@ class AnalyticsEngine:
                     aligned_benchmark      = bench.loc[common_idx]
                     aligned_excess         = aligned_returns   - rf_daily
                     aligned_bench_excess   = aligned_benchmark - rf_daily
+                    valid_aligned = (np.isfinite(aligned_returns.values)
+                                     & np.isfinite(aligned_benchmark.values))
+                    if valid_aligned.sum() > 10:
+                        aligned_returns = aligned_returns.iloc[valid_aligned]
+                        aligned_benchmark = aligned_benchmark.iloc[valid_aligned]
+                        aligned_excess = aligned_excess.iloc[valid_aligned]
+                        aligned_bench_excess = aligned_bench_excess.iloc[valid_aligned]
 
                     # M-squared
-                    bench_vol = aligned_benchmark.std() * np.sqrt(TRADING_DAYS)
+                    bench_vol = aligned_benchmark.std() * np.sqrt(td)
                     if bench_vol > 0 and annual_vol > 0:
                         m_squared = rf_annual + (annual_excess / annual_vol) * bench_vol
 
                     # Appraisal ratio = alpha / tracking-error
                     excess_vs_bench = aligned_returns - aligned_benchmark
-                    te = excess_vs_bench.std() * np.sqrt(TRADING_DAYS)
+                    te = excess_vs_bench.std() * np.sqrt(td)
                     if te > 0:
                         appraisal_ratio = alpha / te
 
@@ -213,7 +233,7 @@ class AnalyticsEngine:
         worst_avg = sorted_r.iloc[:n_tail].mean()
         best_avg  = sorted_r.iloc[-n_tail:].mean()
         # Undefined (no positive tail) -> NaN, not 0.0.
-        tail_ratio = abs(worst_avg) / best_avg if best_avg != 0 else np.nan
+        tail_ratio = abs(worst_avg) / abs(best_avg) if best_avg != 0 else np.nan
 
         # ---- Standard benchmark metrics ----
         information_ratio = 0.0
@@ -234,11 +254,11 @@ class AnalyticsEngine:
 
                     std_exc = exc.std()
                     if std_exc > 0:
-                        information_ratio = (exc.mean() * TRADING_DAYS) / (std_exc * np.sqrt(TRADING_DAYS))
+                        information_ratio = (exc.mean() * td) / (std_exc * np.sqrt(td))
                     else:
                         # Undefined (zero tracking error) -> NaN, not 0.0.
                         information_ratio = np.nan
-                    tracking_error = std_exc * np.sqrt(TRADING_DAYS)
+                    tracking_error = std_exc * np.sqrt(td)
 
                     up_mask = ab > 0
                     if up_mask.any():
@@ -260,24 +280,25 @@ class AnalyticsEngine:
                 logger.warning("Benchmark metrics failed: %s", e)
 
         # ── Annual turnover & cost drag ─────────────────────────────────────
+        annual_turnover = 0.0
         if signals is not None and len(signals) > 0:
-            annual_factor = TRADING_DAYS / max(len(returns), 1)
-            if isinstance(signals, pd.DataFrame) and 'Signal' in signals.columns:
-                sig_series = signals['Signal']
+            annual_factor = td / max(len(returns), 1)
+            if isinstance(signals, pd.DataFrame):
+                position_cols = (signals[['Signal']] if 'Signal' in signals.columns
+                                 else signals.select_dtypes(include='number'))
+                if not position_cols.empty:
+                    if len(position_cols) != len(returns):
+                        position_cols = position_cols.reindex(returns.index).fillna(0.0)
+                    turnover_series = position_cols.diff().abs().sum(axis=1).fillna(0.0)
+                    annual_turnover = float(turnover_series.sum() * annual_factor)
             elif isinstance(signals, pd.Series):
-                sig_series = signals
-            else:
-                sig_series = None
-
-            if sig_series is not None:
+                sig_series = pd.to_numeric(signals, errors='coerce')
+                if len(sig_series) != len(returns):
+                    sig_series = sig_series.reindex(returns.index).fillna(0.0)
                 annual_turnover = float(
-                    sig_series.diff().abs().fillna(0).sum() * annual_factor / 2.0)
-            else:
-                annual_turnover = 0.0
-
+                    sig_series.diff().abs().fillna(0).sum() * annual_factor)
             annual_cost_drag = annual_turnover * cost_pct
         else:
-            annual_turnover  = 0.0
             annual_cost_drag = 0.0
 
         # ── Tail-risk metrics (VaR and CVaR at 95% and 99%) ────────────────
@@ -340,8 +361,14 @@ class AnalyticsEngine:
             in_mkt_ret             = returns[in_market.values]
             avg_daily_return_in_market = in_mkt_ret.mean() if len(in_mkt_ret) > 0 else 0.0
 
-        elif signals is not None and isinstance(signals, pd.DataFrame) and 'Signal' in signals.columns:
-            in_market_mask         = (signals['Signal'] != 0).reindex(returns.index, fill_value=False)
+        elif signals is not None and isinstance(signals, pd.DataFrame):
+            if 'Signal' in signals.columns:
+                in_market_mask = (signals['Signal'] != 0).reindex(
+                    returns.index, fill_value=False)
+            else:
+                numeric_sig = signals.select_dtypes(include='number')
+                active = (numeric_sig.abs().sum(axis=1) > 0) if not numeric_sig.empty else pd.Series(False, index=signals.index)
+                in_market_mask = active.reindex(returns.index, fill_value=False)
             total_days_in_market   = int(in_market_mask.sum())
             exposure_pct           = total_days_in_market / total_days if total_days > 0 else 0.0
             in_mkt_ret             = returns[in_market_mask.values]
@@ -396,6 +423,8 @@ class AnalyticsEngine:
             'max_drawdown_date':                 max_dd_date,
             'calmar_ratio':                      calmar,
             'win_rate':                          win_rate,
+            'daily_win_rate':                    daily_win_rate,
+            'trade_win_rate':                    trade_win_rate,
             'profit_factor':                     profit_factor,
             'alpha':                             alpha,
             'beta':                              beta,
@@ -416,8 +445,8 @@ class AnalyticsEngine:
             'cvar_95':   cvar_95,
             'var_99':    var_99,
             'cvar_99':   cvar_99,
-            'cvar_ratio': (cagr / abs(cvar_95)
-                           if np.isfinite(cvar_95) and cvar_95 != 0 and abs(cvar_95) > 1e-6 else 0.0),
+            'cvar_ratio': (cagr / abs(cvar_95 * np.sqrt(td))
+                           if np.isfinite(cvar_95) and abs(cvar_95) > 1e-6 else 0.0),
             'max_consecutive_wins':              max_consecutive_wins,
             'max_consecutive_losses':            max_consecutive_losses,
             'skewness':                          skewness,
@@ -716,34 +745,10 @@ class AnalyticsEngine:
         skewness: float = 0.0,
         kurtosis: float = 0.0,
     ) -> float:
-        if n_obs <= 1:
-            return 0.0
-        try:
-            from scipy.stats import norm as _norm
-        except ImportError:
-            return 0.0
-
-        sr = sharpe / np.sqrt(TRADING_DAYS)
-
-        gamma = skewness
-        kappa = kurtosis
-
-        z = _norm.ppf(1 - 0.05 / max(n_trials, 1))
-
-        denom_sq = 1 - gamma * sr + (kappa + 2) / 4.0 * sr ** 2
-        if denom_sq <= 0:
-            denom_sq = 1e-8
-
-        if kappa != 0 or gamma != 0:
-            z_cf = (z
-                    + (gamma / 6.0) * (z ** 2 - 1)
-                    + (kappa / 24.0) * (z ** 3 - 3.0 * z)
-                    - (gamma ** 2 / 36.0) * (2.0 * z ** 3 - 5.0 * z))
-            dsr = (sr * np.sqrt(n_obs - 1) - z_cf) / np.sqrt(denom_sq)
-        else:
-            dsr = (sr * np.sqrt(n_obs - 1) - z) / np.sqrt(1 + 0.5 * sr ** 2)
-
-        return 0.0 if not np.isfinite(dsr) else float(dsr)
+        from ..validation.dsr import DSRAnalyzer
+        return DSRAnalyzer({}).compute_dsr(
+            sharpe, n_obs, n_trials, skewness=skewness, kurtosis=kurtosis
+        ).dsr
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -798,13 +803,10 @@ class AnalyticsEngine:
             return [mapping[s] for s in hidden]
 
         if n < train_window + test_window:
-            logger.warning("Insufficient data for walk-forward HMM – fitting on full series.")
-            try:
-                labels = _fit_predict(cvals, cvals)
-                for idx_date, lbl in zip(cidx, labels):
-                    result.loc[idx_date] = lbl
-            except Exception as e:
-                logger.warning("Full-series HMM fit failed: %s", e)
+            logger.warning(
+                "Insufficient data for walk-forward HMM (%d < %d); "
+                "returning Unknown labels without full-sample look-ahead.",
+                n, train_window + test_window)
             return result
 
         n_ok = n_fail = 0
@@ -851,7 +853,6 @@ class RiskAnalytics:
         X = factors.loc[common_idx]
 
         dates = y.index
-        n_factors = X.shape[1]
         betas = {f'beta_{col}': np.nan * np.zeros(len(dates)) for col in X.columns}
         betas['alpha'] = np.nan * np.zeros(len(dates))
 
@@ -886,10 +887,18 @@ class RiskAnalytics:
         import statsmodels.api as sm
 
         common_idx = returns.index.intersection(factors.index)
+        if start_date is not None:
+            common_idx = common_idx[common_idx >= pd.Timestamp(start_date)]
+        if end_date is not None:
+            common_idx = common_idx[common_idx <= pd.Timestamp(end_date)]
         if len(common_idx) < 20:
             return {}
-        y = returns.loc[common_idx]
-        X = factors.loc[common_idx]
+        y = returns.loc[common_idx].dropna()
+        X = factors.loc[common_idx].reindex(y.index)
+        valid = X.notna().all(axis=1)
+        y, X = y[valid], X[valid]
+        if len(y) < 20:
+            return {}
 
         X_const = sm.add_constant(X)
         model = sm.OLS(y, X_const).fit()
@@ -899,9 +908,9 @@ class RiskAnalytics:
             factor_contrib_daily[col] = model.params[col] * X[col]
 
         factor_contrib_cum = factor_contrib_daily.cumsum()
-        alpha_daily = model.resid
+        alpha_daily = model.params.get('const', 0.0) + model.resid
         alpha_cum = alpha_daily.cumsum()
-        total_cum = (1 + y).cumprod() - 1
+        total_cum = y.cumsum()
 
         return {
             'factor_contrib': factor_contrib_cum,
@@ -924,7 +933,6 @@ class RiskAnalytics:
             return pd.DataFrame()
 
         import statsmodels.api as sm
-        from pandas import DataFrame
 
         cum = (1 + returns).cumprod()
         peak = cum.expanding().max()
@@ -970,11 +978,12 @@ class RiskAnalytics:
             except Exception:
                 betas = {f'beta_{col}': np.nan for col in period_fac.columns}
 
+            min_dd = dd.loc[s:e].min()
             rows.append({
                 'start': s,
                 'end': e,
-                'depth': dd.loc[e],
-                'min_dd': dd.loc[s:e].min(),
+                'depth': min_dd,
+                'min_dd': min_dd,
                 **avg_fac.to_dict(),
                 **betas
             })
@@ -995,8 +1004,8 @@ class RiskAnalytics:
                 v = vix_returns.loc[common]
                 result['vix_corr_all'] = r.corr(v)
 
-                thresh = v.quantile(0.9)
-                tail_mask = v >= thresh
+                thresh = v.expanding(min_periods=20).quantile(0.9).shift(1)
+                tail_mask = thresh.notna() & (v >= thresh)
                 if tail_mask.any():
                     result['vix_corr_tail'] = r[tail_mask].corr(v[tail_mask])
                 else:

@@ -106,13 +106,16 @@ class FakeConnection:
             return _FakeDuckResult([(len(self.markets),)])
         if 'v_orderbook' in s:
             return _FakeDuckResult(self.orderbook_rows or [])
-        m = re.search(r'SELECT\s+(volume|up_token_id|down_token_id)\s+'
-                      r'FROM markets WHERE market_id = \?', s)
+        m = re.search(r'SELECT\s+(.+?)\s+FROM markets WHERE market_id = \?', s)
         if m:
             mid = (params or [None])[0]
             row = next((r for r in self.markets if r[0] == mid), None)
-            col = _MARKET_COLS.index(m.group(1))
-            return _FakeDuckResult([(row[col],)] if row else [])
+            cols = [c.strip() for c in m.group(1).split(',')]
+            if row is None:
+                return _FakeDuckResult([])
+            return _FakeDuckResult([
+                tuple(row[_MARKET_COLS.index(c)] for c in cols)
+            ])
         if 'FROM markets' in s:
             return _FakeDuckResult(self.markets)
         return _FakeDuckResult()

@@ -23,5 +23,18 @@ jobs:
           pip install -e ".[ml,dev]" pyyaml
       - name: Lint
         run: ruff check quant_research tests
+      - name: CLI smoke
+        run: python -m quant_research --list-strategies
+      - name: Build wheel and verify package data
+        run: |
+          python -m pip wheel . --no-deps -w /tmp/wheels
+          python - <<'PY'
+          import glob, zipfile
+          wheel = glob.glob('/tmp/wheels/*.whl')[0]
+          names = zipfile.ZipFile(wheel).namelist()
+          assert any(n.endswith('config/defaults.yaml') for n in names), names
+          assert any(n.endswith('config/strategies/rsi_strategy.yaml') for n in names), names
+          print('wheel package data OK')
+          PY
       - name: Test
         run: pytest tests/ -q

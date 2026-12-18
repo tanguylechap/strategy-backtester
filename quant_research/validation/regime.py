@@ -2,7 +2,7 @@
 import logging
 import numpy as np
 import pandas as pd
-from typing import Dict, Any, List
+from typing import Dict, List
 from dataclasses import dataclass
 from ..analytics.engine import AnalyticsEngine
 
@@ -79,6 +79,17 @@ class RegimeAnalyzer:
         
         return regime_series
 
+    @staticmethod
+    def _extract_metrics(path: Dict) -> Dict:
+        raw = path.get('metrics', {})
+        if not isinstance(raw, dict):
+            return {}
+        for key in ('test_metrics', 'metrics'):
+            nested = raw.get(key)
+            if isinstance(nested, dict) and 'sharpe_ratio' in nested:
+                return nested
+        return raw
+
     def analyze(
         self,
         cpcv_paths: List[Dict],
@@ -109,7 +120,7 @@ class RegimeAnalyzer:
                            "classified without look-ahead.")
             return RegimeResult(
                 regime_metrics={},
-                overall_passes=True,
+                overall_passes=False,
                 regime_distribution={},
                 not_tested=True,
             )
@@ -119,7 +130,7 @@ class RegimeAnalyzer:
         for path in cpcv_paths:
             test_start = path.get('test_start')
             test_end = path.get('test_end')
-            test_metrics = path.get('metrics', {})
+            test_metrics = self._extract_metrics(path)
             
             # Get regime for this test window
             window_regimes = regimes.loc[test_start:test_end]
@@ -161,7 +172,16 @@ class RegimeAnalyzer:
                 }
         
         regime_dist = {r: data['count'] for r, data in regime_metrics.items()}
-        
+        if not regime_summary:
+            logger.warning("Regime analysis not tested: no Sharpe observations "
+                           "were available in any classified path.")
+            return RegimeResult(
+                regime_metrics={},
+                overall_passes=False,
+                regime_distribution=regime_dist,
+                not_tested=True,
+            )
+
         return RegimeResult(
             regime_metrics=regime_summary,
             overall_passes=all_pass,

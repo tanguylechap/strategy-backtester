@@ -5,9 +5,8 @@ enforces risk gates (VaR, CVaR, concentration, correlation, leverage,
 drawdown, volatility), and produces a consolidated portfolio result.
 """
 import logging
-import numpy as np
 import pandas as pd
-from typing import Dict, List, Any, Optional, Tuple
+from typing import Dict, List, Any, Optional
 from dataclasses import dataclass, field
 
 from ..risk.portfolio import PortfolioRiskModel, RiskBudget
@@ -33,11 +32,15 @@ class UnifiedPortfolioResult:
     portfolio_metrics: Dict[str, Any] = field(default_factory=dict)
     config: Dict[str, Any] = field(default_factory=dict)
     pre_trade: Optional[PreTradeResult] = None
+    report_only: bool = True
+    enforced: bool = False
 
 
 class UnifiedPortfolio:
     """Run multiple strategies (traditional + Polymarket) and combine them
-    into a single risk-parity-weighted portfolio with full risk gates.
+    into a single risk-parity-weighted portfolio. Risk gates are computed
+    as report-only diagnostics (``enforced=False``); weights use the full
+    supplied history (in-sample).
 
     Typical usage::
 
@@ -140,7 +143,7 @@ class UnifiedPortfolio:
             bm = sr.get('benchmark_returns')
             if bm is not None:
                 if isinstance(bm, pd.DataFrame):
-                    bm = bm.iloc[:, 0] if 'Returns' in bm.columns else bm.iloc[:, 0]
+                    bm = bm['Returns'] if 'Returns' in bm.columns else bm.iloc[:, 0]
                 benchmark_returns = bm
                 break
         metrics = AnalyticsEngine.calculate_metrics(
@@ -221,7 +224,7 @@ class UnifiedPortfolio:
         print(f"Sharpe:     {m.get('sharpe_ratio', 0):.2f}")
         print(f"CAGR:       {m.get('cagr', 0):.2%}")
         print(f"Max DD:     {m.get('max_drawdown', 0):.2%}")
-        print(f"Vol:        {m.get('annual_vol', 0):.2%}")
+        print(f"Vol:        {m.get('annual_volatility', 0):.2%}")
         print(f"Calmar:     {m.get('calmar_ratio', 0):.2f}")
         print(f"Win Rate:   {m.get('win_rate', 0):.2%}")
         print()
@@ -233,7 +236,7 @@ class UnifiedPortfolio:
         for rb in result.risk_budgets:
             print(f"  {rb.ticker:30s} w={rb.weight:.2%} vol_contrib={rb.vol_contrib:.4f} risk%={rb.risk_pct:.1%}")
         print()
-        print("Risk Gates:")
+        print("Risk Gates (REPORT-ONLY — not enforced on portfolio returns):")
         for g in result.risk_gate_results:
             status = "PASS" if g.passed else "FAIL"
             print(f"  {g.gate:25s} {status}  ({g.message})")

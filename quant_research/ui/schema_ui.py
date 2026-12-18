@@ -6,15 +6,12 @@ from typing import Any, Callable, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 import ipywidgets as widgets
-from IPython.display import display
 
 from quant_research.core.schema_types import (
     ActionDef,
     GroupDef,
     ParamDef,
     SectionDef,
-    VisibilityCondition,
-    VisibilityRule,
 )
 
 
