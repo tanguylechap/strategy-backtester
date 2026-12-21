@@ -14,10 +14,13 @@ automated test suite.
 The installable package and CLI are named `quant_research` / `quant-research`.
 
 ## Screenshots
+Backtester:
+<img width="1291" height="787" alt="image" src="https://github.com/user-attachments/assets/ef48582a-ab98-442a-8fff-bfc8f770197e" />
 
-![Backtester tab](docs/images/backtester.png)
+Live Paper Fund:
+<img width="1246" height="783" alt="image" src="https://github.com/user-attachments/assets/64d62a1d-63f3-491f-b2a7-0dbd9a752a6f" />
+<img width="1268" height="592" alt="image" src="https://github.com/user-attachments/assets/9a7da090-7c7f-446f-9805-748357e3ea06" />
 
-![Live Paper Fund tab](docs/images/live-paper-fund.png)
 
 ## Features
 

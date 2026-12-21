@@ -1,11 +1,11 @@
 # Screenshots
 
-The README references two screenshots:
+The README embeds screenshots hosted as GitHub user attachments:
 
-- `backtester.png` — the **Backtester** tab after running a backtest (equity curve,
-  drawdown and metrics).
-- `live-paper-fund.png` — the **Live Paper Fund** tab (strategy table and controls).
+- The **Backtester** tab.
+- The **Live Paper Fund** strategy table.
+- The **Live Paper Fund** strategy editor.
 
-Add both files to this directory before making the repository public. Keep each
-image reasonably small and make sure no credentials, account numbers or other
-personal information are visible.
+No local image files are required. If an attachment link ever breaks, replace it
+with a tracked image in this directory. Keep screenshots free of credentials,
+account numbers or other personal information.
