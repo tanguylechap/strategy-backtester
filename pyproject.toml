@@ -48,8 +48,8 @@ quant-research-paper = "quant_research.live.runner:main"
 ml = ["xgboost", "lightgbm", "statsmodels", "hmmlearn", "arch"]
 data = ["pandas_ta", "pandas-datareader", "python-dotenv", "pyarrow"]
 polymarket = ["datasets", "duckdb", "polars", "pyarrow"]
-live = ["alpaca-py>=0.45", "hmmlearn>=0.3", "joblib>=1.3"]
-dev = ["pytest", "ruff"]
+live = ["alpaca-py>=0.45", "hmmlearn>=0.3", "joblib>=1.3", "pyarrow"]
+dev = ["pytest", "ruff", "pyarrow", "hmmlearn>=0.3", "statsmodels"]
 
 [tool.setuptools.packages.find]
 where = ["."]

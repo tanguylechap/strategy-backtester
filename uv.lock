@@ -1466,13 +1466,17 @@ data = [
     { name = "python-dotenv" },
 ]
 dev = [
+    { name = "hmmlearn" },
+    { name = "pyarrow" },
     { name = "pytest" },
     { name = "ruff" },
+    { name = "statsmodels" },
 ]
 live = [
     { name = "alpaca-py" },
     { name = "hmmlearn" },
     { name = "joblib" },
+    { name = "pyarrow" },
 ]
 ml = [
     { name = "arch" },
@@ -1495,6 +1499,7 @@ requires-dist = [
     { name = "arch", marker = "extra == 'ml'" },
     { name = "datasets", marker = "extra == 'polymarket'" },
     { name = "duckdb", marker = "extra == 'polymarket'" },
+    { name = "hmmlearn", marker = "extra == 'dev'", specifier = ">=0.3" },
     { name = "hmmlearn", marker = "extra == 'live'", specifier = ">=0.3" },
     { name = "hmmlearn", marker = "extra == 'ml'" },
     { name = "ipython" },
@@ -1509,6 +1514,8 @@ requires-dist = [
     { name = "plotly" },
     { name = "polars", marker = "extra == 'polymarket'" },
     { name = "pyarrow", marker = "extra == 'data'" },
+    { name = "pyarrow", marker = "extra == 'dev'" },
+    { name = "pyarrow", marker = "extra == 'live'" },
     { name = "pyarrow", marker = "extra == 'polymarket'" },
     { name = "pytest", marker = "extra == 'dev'" },
     { name = "python-dotenv", marker = "extra == 'data'" },
@@ -1517,6 +1524,7 @@ requires-dist = [
     { name = "scikit-learn" },
     { name = "scipy" },
     { name = "seaborn" },
+    { name = "statsmodels", marker = "extra == 'dev'" },
     { name = "statsmodels", marker = "extra == 'ml'" },
     { name = "xgboost", marker = "extra == 'ml'" },
     { name = "yfinance" },
