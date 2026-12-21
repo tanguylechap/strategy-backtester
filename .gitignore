@@ -2,6 +2,8 @@ __pycache__/
 *.pyc
 *.pyo
 .env
+.env.*
+!.env.example
 *.egg-info/
 dist/
 build/
@@ -23,6 +25,7 @@ bun.lock
 
 # Runtime data / caches / state
 cache/
+logs/
 backtest_state_*.json
 *.log
 *.so
