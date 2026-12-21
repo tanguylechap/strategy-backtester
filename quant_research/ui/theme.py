@@ -61,7 +61,6 @@ DARK_THEME_CSS = """
 .qrx-app .qrx-brand-kicker { font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--qrx-accent); font-weight: 700; }
 .qrx-app .qrx-brand-title { font-size: 23px; line-height: 1.15; font-weight: 700; color: #f8fafc; margin: 3px 0 2px 0; }
 .qrx-app .qrx-brand-sub { font-size: 13px; color: var(--qrx-muted); margin: 0; }
-.qrx-app .qrx-header-badges { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 
 .qrx-app .qrx-pill {
     display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px;

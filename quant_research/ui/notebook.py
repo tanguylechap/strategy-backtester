@@ -111,13 +111,11 @@ class HedgeFundBacktester(WidgetsMixin, CallbacksMixin, ViewsMixin):
         return panel
 
     def _build_app_header(self):
-        from .components import pill
         return widgets.HTML(
             '<div class="qrx-header">'
             '<div><div class="qrx-brand-kicker">Quant Research</div>'
             '<div class="qrx-brand-title">Research Terminal</div>'
             '<div class="qrx-brand-sub">Backtest, validate, and paper-trade systematic strategies.</div></div>'
-            f'<div class="qrx-header-badges">{pill("FIXED DARK", "accent")}{pill("RESEARCH", "neutral")}{pill("PAPER", "positive")}</div>'
             '</div>'
         )
 

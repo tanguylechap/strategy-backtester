@@ -66,11 +66,6 @@ _LIVE_STYLE = """
 .hf-live-kicker { font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: #bfdbfe; font-weight: 700; }
 .hf-live-title { font-size: 24px; font-weight: 700; margin: 4px 0 2px 0; color: #ffffff; }
 .hf-live-sub { font-size: 13px; color: #dbeafe; margin: 0; }
-.hf-live-pill {
-    display: inline-block; padding: 4px 10px; border-radius: 999px;
-    background: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.25);
-    font-size: 11px; font-weight: 700; color: #ffffff; margin-left: 6px;
-}
 .hf-live-card {
     background: var(--hf-surface); border: 1px solid var(--hf-border); border-radius: 14px;
     padding: 14px 16px; margin-bottom: 12px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
@@ -362,7 +357,6 @@ class LiveFundPanel:
           <div class="hf-live-kicker">Alpaca paper · delayed SIP 1-minute data</div>
           <div class="hf-live-title">Live Paper Fund</div>
           <div class="hf-live-sub">Choose the strategies, set their parameters, save the live configuration, and research the exact selection.</div>
-          <div style="margin-top:10px;"><span class="hf-live-pill">PAPER ONLY</span><span class="hf-live-pill">FREE DATA</span><span class="hf-live-pill">8 STRATEGIES</span></div>
         </div>
         """
 
