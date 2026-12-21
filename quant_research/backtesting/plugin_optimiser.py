@@ -15,6 +15,17 @@ from ._shared import extract_benchmark_returns as _extract_benchmark_returns
 logger = logging.getLogger(__name__)
 
 
+class OptimizationCancelled(Exception):
+    """Raised when a cooperative optimisation run is cancelled."""
+
+    def __init__(self, completed: int, partial_results: Optional[List[Dict[str, Any]]] = None,
+                 total: Optional[int] = None):
+        self.completed = int(completed)
+        self.partial_results = list(partial_results or [])
+        self.total = total
+        super().__init__(f"Optimisation cancelled after {self.completed} combination(s)")
+
+
 def param_grid_from_schema(
     schema: List[ParamDef],
     filter_fn: Optional[Callable[[str, Any], bool]] = None,
@@ -79,6 +90,7 @@ class PluginOptimiser:
         regimes_dict: Optional[Dict[str, pd.Series]] = None,
         regime_multipliers: Optional[Dict[str, float]] = None,
         benchmark_data: Optional[pd.DataFrame] = None,
+        return_overlay: Optional[Callable[[Dict[str, pd.Series]], pd.Series]] = None,
     ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
         """Grid search over parameters for a single ticker.
 
@@ -147,6 +159,21 @@ class PluginOptimiser:
             metrics = rd[ticker].get("metrics", {})
             if not metrics:
                 continue
+            if return_overlay is not None:
+                try:
+                    rres = rd[ticker].get("results", {}) or {}
+                    raw = rres.get("raw_returns", rres.get("returns"))
+                    scaled = pd.Series(return_overlay({ticker: raw})).dropna()
+                    if scaled.empty:
+                        continue
+                    metrics = AnalyticsEngine.calculate_metrics(
+                        scaled, capital * (1 + scaled).cumprod(),
+                        benchmark_returns=_extract_benchmark_returns(benchmark_data),
+                        risk_free_rate=risk_free_rate, cost_pct=cost_pct,
+                    )
+                except Exception as exc:
+                    logger.debug("Return overlay failed for %s: %s", ticker, exc)
+                    continue
 
             score = _score_result(metrics, opt_metric, turnover_penalty)
             results.append({
@@ -176,6 +203,9 @@ class PluginOptimiser:
         cost_pct: float = 0.001,
         benchmark_data: Optional[pd.DataFrame] = None,
         min_success_fraction: float = 0.0,
+        progress_callback: Optional[Callable[[int, int, Dict[str, Any]], None]] = None,
+        cancel_event: Optional[Any] = None,
+        return_overlay: Optional[Callable[[Dict[str, pd.Series]], pd.Series]] = None,
     ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
         """Grid search over parameters across a universe of tickers.
 
@@ -198,12 +228,18 @@ class PluginOptimiser:
         base_params = {"risk_free_rate": risk_free_rate, "cost_pct": cost_pct}
 
         results: List[Dict[str, Any]] = []
-        for params in param_grid:
+        total_combos = len(param_grid)
+        for combo_index, params in enumerate(param_grid, start=1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise OptimizationCancelled(combo_index - 1, results, total_combos)
             merged = {**base_params, **params}
             all_returns: List[pd.Series] = []
+            returns_by_ticker: Dict[str, pd.Series] = {}
             all_metrics: List[Dict[str, Any]] = []
 
             for ticker in tickers:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise OptimizationCancelled(combo_index - 1, results, total_combos)
                 dd = {ticker: data_dict[ticker].copy()}
                 try:
                     res = self.runner.run(
@@ -225,21 +261,47 @@ class PluginOptimiser:
                 m = rd[ticker].get("metrics")
                 if r is None or m is None:
                     continue
-                all_returns.append(r.get("returns", pd.Series(dtype=float)))
+                raw_ret = r.get("raw_returns", r.get("returns", pd.Series(dtype=float)))
+                all_returns.append(raw_ret)
+                returns_by_ticker[ticker] = raw_ret
                 all_metrics.append(m)
 
             if not all_returns:
+                if progress_callback is not None:
+                    progress_callback(combo_index, total_combos, {
+                        "best_score": None, "best_params": None,
+                        "n_results": len(results),
+                    })
                 continue
             if (min_success_fraction > 0
                     and len(all_returns) < max(1, int(len(tickers) * min_success_fraction))):
+                if progress_callback is not None:
+                    progress_callback(combo_index, total_combos, {
+                        "best_score": None, "best_params": None,
+                        "n_results": len(results),
+                    })
                 continue
 
-            # Align to common index, equally weight
-            common_idx = all_returns[0].index
-            for sr in all_returns[1:]:
-                common_idx = common_idx.intersection(sr.index)
-            aligned = [sr.reindex(common_idx, fill_value=0.0) for sr in all_returns]
-            port_ret = pd.concat(aligned, axis=1).mean(axis=1)
+            # Align to common index, equally weight, then optionally apply regime overlay
+            if return_overlay is not None:
+                try:
+                    port_ret = pd.Series(return_overlay(returns_by_ticker)).dropna()
+                except Exception as exc:
+                    logger.debug("Universe return overlay failed: %s", exc)
+                    if progress_callback is not None:
+                        progress_callback(combo_index, total_combos, {
+                            "best_score": None, "best_params": None,
+                            "n_results": len(results),
+                        })
+                    continue
+                if port_ret.empty:
+                    continue
+            else:
+                common_idx = all_returns[0].index
+                for sr in all_returns[1:]:
+                    common_idx = common_idx.intersection(sr.index)
+                aligned = [sr.reindex(common_idx, fill_value=0.0) for sr in all_returns]
+                port_ret = pd.concat(aligned, axis=1).mean(axis=1)
             port_eq = capital * (1 + port_ret).cumprod()
 
             bench_returns = _extract_benchmark_returns(benchmark_data)
@@ -254,6 +316,13 @@ class PluginOptimiser:
                 "score": score,
                 "deflated_sharpe": port_metrics.get("deflated_sharpe", None),
             })
+            if progress_callback is not None:
+                best = max(results, key=lambda r: r["score"])
+                progress_callback(combo_index, total_combos, {
+                    "best_score": best.get("score"),
+                    "best_params": best.get("params"),
+                    "n_results": len(results),
+                })
 
         if not results:
             return [], None

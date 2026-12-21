@@ -112,6 +112,7 @@ class BacktestRunner:
             leverage_cost: float = 0.0,
             max_drawdown_kill: float = 0.0,
             regime_multipliers: Dict[str, float] = None,
+            regime_multipliers_by_ticker: Optional[Dict[str, Dict[str, float]]] = None,
             config: Optional[BacktestConfig] = None,
             mode: str = 'single',
             strategies: Optional[List[Dict[str, Any]]] = None,
@@ -505,9 +506,12 @@ class BacktestRunner:
             df = data_dict[ticker].copy()
             if composite_signal is not None and strategy == 'Composite Alpha':
                 df = self._inject_composite_signal(df, ticker, composite_signal)
+            ticker_regime_multipliers = (
+                (regime_multipliers_by_ticker or {}).get(ticker, regime_multipliers)
+            )
             rd = self._process_single_ticker(ticker, df, capital, strategy, params,
                                              regimes_dict, benchmark_data, factor_data,
-                                             regime_multipliers, leverage_cost,
+                                             ticker_regime_multipliers, leverage_cost,
                                              plugin=plugin)
             if rd:
                 results_dict[ticker] = rd
@@ -522,10 +526,17 @@ class BacktestRunner:
         aligned = [r.reindex(common_idx, fill_value=0.0) for r in all_raw]
         raw_returns = pd.concat(aligned, axis=1).mean(axis=1)
         raw_returns = self._apply_drawdown_kill(raw_returns, max_drawdown_kill)
+        scaled_returns_list = [
+            rd['results']['returns'].reindex(common_idx, fill_value=0.0)
+            for rd in results_dict.values()
+        ]
+        portfolio_returns = pd.concat(scaled_returns_list, axis=1).mean(axis=1)
+        portfolio_returns = self._apply_drawdown_kill(portfolio_returns, max_drawdown_kill)
 
         return BacktestResult.from_legacy({
             'results_dict': results_dict,
             'raw_returns': raw_returns,
+            'portfolio_returns': portfolio_returns,
         })
 
     def run_with_config(self,

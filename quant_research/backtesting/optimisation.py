@@ -139,6 +139,7 @@ class OptimisationRunner:
                            bb_ind_period, bb_ind_std, max_return_cap,
                            capital, commission, slippage, rf_rate,
                            benchmark_returns, opt_metric,
+                           score_overlay=None,
                            ) -> Tuple[Optional[Dict], List[Dict]]:
         """
         Runs a grid search over parameter ranges for a single ticker.
@@ -158,7 +159,8 @@ class OptimisationRunner:
             strategy=strategy, ticker='OPT', data=data_clean, capital=capital,
             param_grid=[c[0] for c in combos], opt_metric=metric_key,
             turnover_penalty=cost_pct, risk_free_rate=rf_rate,
-            cost_pct=cost_pct, benchmark_data=benchmark_returns)
+            cost_pct=cost_pct, benchmark_data=benchmark_returns,
+            return_overlay=score_overlay)
         if not plugin_results:
             return None, []
 
@@ -177,6 +179,8 @@ class OptimisationRunner:
                              ls_max_weight,
                              use_market_impact, market_impact_coef, max_adv_fraction,
                              benchmark_returns, opt_metric,
+                             progress_callback=None, cancel_event=None,
+                             score_overlay=None,
                               ) -> Tuple[Dict, List[Dict]]:
         """Grid search across all tickers simultaneously (universe optimisation)."""
         if strategy == 'Buy & Hold' or not data_dict:
@@ -203,7 +207,9 @@ class OptimisationRunner:
             param_grid=[c[0] for c in combos], opt_metric=metric_key,
             turnover_penalty=cost_pct, risk_free_rate=rf_rate,
             cost_pct=0.0, benchmark_data=benchmark_returns,
-            min_success_fraction=0.5)
+            min_success_fraction=0.5,
+            progress_callback=progress_callback, cancel_event=cancel_event,
+            return_overlay=score_overlay)
         if not plugin_results:
             return {}, []
 
@@ -213,6 +219,262 @@ class OptimisationRunner:
             return {}, []
         best = max(out, key=lambda x: x['metric'])
         return best, out
+
+    def optimize_per_ticker_multipliers(
+        self,
+        raw_returns_by_ticker,
+        regimes_by_ticker,
+        weights=None,
+        mult_grid="0.0,0.5,1.0,1.5,2.0,2.5,3.0",
+        capital=1_000_000.0,
+        rf_rate=0.0,
+        leverage_cost=0.0,
+        opt_metric="Sharpe Ratio",
+        shrinkage: float = 0.5,
+    ) -> Dict:
+        """Optimise per-ticker state maps, shrunk toward the shared portfolio map.
+
+        shrinkage=0 -> shared map only
+        shrinkage=1 -> raw per-ticker maps
+        """
+        shrinkage = float(max(0.0, min(1.0, shrinkage)))
+        shared_best, shared_train, shared_test, states = self.optimize_portfolio_multipliers(
+            raw_returns_by_ticker, regimes_by_ticker, weights=weights,
+            mult_grid=mult_grid, capital=capital, rf_rate=rf_rate,
+            leverage_cost=leverage_cost, opt_metric=opt_metric,
+        )
+        if shared_best is None or not states:
+            return {}
+        shared_map = {s: float(v) for s, v in zip(states, shared_best)}
+
+        tickers = [t for t in raw_returns_by_ticker
+                   if t in regimes_by_ticker and raw_returns_by_ticker[t] is not None
+                   and regimes_by_ticker[t] is not None]
+        raw_clean, reg_clean = {}, {}
+        for t in tickers:
+            raw = raw_returns_by_ticker[t].copy()
+            reg = regimes_by_ticker[t].copy()
+            if getattr(raw.index, "tz", None) is not None:
+                raw.index = raw.index.tz_localize(None)
+            if getattr(reg.index, "tz", None) is not None:
+                reg.index = reg.index.tz_localize(None)
+            raw.index = pd.to_datetime(raw.index).normalize()
+            reg.index = pd.to_datetime(reg.index).normalize()
+            raw = raw[~raw.index.duplicated(keep="last")].sort_index()
+            reg = reg[~reg.index.duplicated(keep="last")].sort_index()
+            raw_clean[t] = raw
+            reg_clean[t] = reg.reindex(raw.index, fill_value="Unknown").shift(1).fillna("Unknown")
+        common_idx = None
+        for raw in raw_clean.values():
+            common_idx = raw.index if common_idx is None else common_idx.intersection(raw.index)
+        if common_idx is None or len(common_idx) == 0:
+            return {}
+        common_idx = common_idx.sort_values()
+        raw_clean = {t: raw_clean[t].reindex(common_idx).fillna(0.0) for t in tickers}
+        reg_clean = {t: reg_clean[t].reindex(common_idx).fillna("Unknown") for t in tickers}
+        if weights is None:
+            weights = {t: 1.0 / len(tickers) for t in tickers}
+        total_w = sum(float(weights.get(t, 0.0)) for t in tickers)
+        weights = {t: (float(weights.get(t, 0.0)) / total_w if total_w else 1.0 / len(tickers)) for t in tickers}
+        try:
+            mult_values = [float(x.strip()) for x in mult_grid.split(",")]
+        except Exception:
+            mult_values = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0]
+
+        purge_days, embargo_days = 10, 5
+        n = len(common_idx)
+        cutoff = max(int(n * 0.70), 63 + purge_days + embargo_days)
+        train_idx = common_idx[:max(0, cutoff - purge_days - embargo_days)]
+        test_idx = common_idx[cutoff:]
+        rf_d = rf_rate / TRADING_DAYS
+
+        def _metric(sc: pd.Series) -> float:
+            if len(sc) == 0:
+                return 0.0
+            exc = sc - rf_d
+            vol = sc.std() * np.sqrt(TRADING_DAYS)
+            ann = exc.mean() * TRADING_DAYS
+            if opt_metric == "Sharpe Ratio":
+                return ann / vol if vol else 0.0
+            if opt_metric == "Sortino Ratio":
+                downside = np.sqrt(np.mean(np.minimum(exc, 0.0) ** 2)) * np.sqrt(TRADING_DAYS)
+                return ann / downside if downside else 0.0
+            if opt_metric == "Calmar Ratio":
+                cp = (1 + sc).cumprod()
+                dd = ((cp - cp.cummax()) / cp.cummax()).min()
+                cg = cp.iloc[-1] ** (TRADING_DAYS / len(sc)) - 1
+                return cg / abs(dd) if dd != 0 else (np.inf if cg > 0 else 0.0)
+            if opt_metric == "CAGR":
+                return (1 + sc).prod() ** (TRADING_DAYS / len(sc)) - 1
+            return 0.0
+
+        def _scaled_ticker(t: str, combo, indices) -> pd.Series:
+            mm = dict(zip(states, combo))
+            raw = raw_clean[t].reindex(indices).fillna(0.0)
+            reg = reg_clean[t].reindex(indices).fillna("Unknown")
+            ms = reg.map(lambda st: float(mm.get(st, 1.0))).astype(float).fillna(1.0)
+            out = raw * ms
+            if leverage_cost > 0:
+                out = out - (leverage_cost / TRADING_DAYS) * (ms - 1.0).clip(lower=0.0)
+            return out
+
+        local_maps: Dict[str, Dict[str, float]] = {}
+        for t in tickers:
+            best_val = -np.inf
+            best_combo = list(shared_best)
+            for combo in itertools.product(*([mult_values] * len(states))):
+                value = _metric(_scaled_ticker(t, combo, train_idx))
+                if value > best_val:
+                    best_val, best_combo = value, combo
+            local_maps[t] = {s: float(v) for s, v in zip(states, best_combo)}
+
+        final_maps: Dict[str, Dict[str, float]] = {}
+        for t in tickers:
+            final_maps[t] = {
+                s: (1.0 - shrinkage) * shared_map[s] + shrinkage * local_maps[t][s]
+                for s in states
+            }
+
+        def _portfolio(indices) -> pd.Series:
+            out = pd.Series(0.0, index=indices)
+            for t in tickers:
+                out = out + weights[t] * _scaled_ticker(
+                    t, [final_maps[t][s] for s in states], indices
+                )
+            return out
+
+        train_sc = _portfolio(train_idx)
+        test_sc = _portfolio(test_idx)
+        return {
+            "states": states,
+            "shared_combo": shared_best,
+            "shared_multipliers": shared_map,
+            "local_ticker_multipliers": local_maps,
+            "ticker_multipliers": final_maps,
+            "shrinkage": shrinkage,
+            "shared_train_value": shared_train,
+            "shared_test_value": shared_test,
+            "train_value": _metric(train_sc),
+            "test_value": _metric(test_sc),
+        }
+
+    def optimize_portfolio_multipliers(
+        self,
+        raw_returns_by_ticker,
+        regimes_by_ticker,
+        weights=None,
+        mult_grid="0.0,0.5,1.0,1.5,2.0,2.5,3.0",
+        capital=1_000_000.0,
+        rf_rate=0.0,
+        leverage_cost=0.0,
+        opt_metric="Sharpe Ratio",
+    ):
+        """Optimise one shared state->multiplier map across per-ticker regimes.
+
+        Each ticker has its own regime timeline, but a single multiplier map is
+        chosen to maximise the combined portfolio score. Regimes are shifted
+        one day so the state known at t's close scales t+1.
+        """
+        tickers = [t for t in raw_returns_by_ticker
+                   if t in regimes_by_ticker and raw_returns_by_ticker[t] is not None
+                   and regimes_by_ticker[t] is not None]
+        if not tickers:
+            return None, None, None, []
+        raw_clean, reg_clean = {}, {}
+        for t in tickers:
+            raw = raw_returns_by_ticker[t].copy()
+            reg = regimes_by_ticker[t].copy()
+            if getattr(raw.index, "tz", None) is not None:
+                raw.index = raw.index.tz_localize(None)
+            if getattr(reg.index, "tz", None) is not None:
+                reg.index = reg.index.tz_localize(None)
+            raw.index = pd.to_datetime(raw.index).normalize()
+            reg.index = pd.to_datetime(reg.index).normalize()
+            raw = raw[~raw.index.duplicated(keep="last")].sort_index()
+            reg = reg[~reg.index.duplicated(keep="last")].sort_index()
+            raw_clean[t] = raw
+            reg_clean[t] = reg.reindex(raw.index, fill_value="Unknown").shift(1).fillna("Unknown")
+
+        common_idx = None
+        for raw in raw_clean.values():
+            common_idx = raw.index if common_idx is None else common_idx.intersection(raw.index)
+        if common_idx is None or len(common_idx) == 0:
+            return None, None, None, []
+        common_idx = common_idx.sort_values()
+        raw_clean = {t: raw_clean[t].reindex(common_idx).fillna(0.0) for t in tickers}
+        reg_clean = {t: reg_clean[t].reindex(common_idx).fillna("Unknown") for t in tickers}
+
+        if weights is None:
+            weights = {t: 1.0 / len(tickers) for t in tickers}
+        total_w = sum(float(weights.get(t, 0.0)) for t in tickers)
+        if total_w == 0:
+            weights = {t: 1.0 / len(tickers) for t in tickers}
+        else:
+            weights = {t: float(weights.get(t, 0.0)) / total_w for t in tickers}
+
+        all_states = set()
+        for reg in reg_clean.values():
+            all_states.update(r for r in reg.unique() if pd.notna(r) and r != "Unknown")
+        unique_regimes = sorted(
+            all_states,
+            key=lambda s: (0, int(str(s).split()[-1])) if str(s).startswith("State ") else (1, str(s)),
+        )
+        if not unique_regimes:
+            return None, None, None, []
+
+        try:
+            mult_values = [float(x.strip()) for x in mult_grid.split(",")]
+        except Exception:
+            mult_values = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0]
+
+        purge_days, embargo_days = 10, 5
+        n = len(common_idx)
+        cutoff = max(int(n * 0.70), 63 + purge_days + embargo_days)
+        rf_d = rf_rate / TRADING_DAYS
+
+        def _score(indices, combo):
+            mult_map = dict(zip(unique_regimes, combo))
+            port = pd.Series(0.0, index=indices)
+            lev = pd.Series(0.0, index=indices)
+            for t in tickers:
+                raw = raw_clean[t].reindex(indices).fillna(0.0)
+                reg = reg_clean[t].reindex(indices).fillna("Unknown")
+                mseries = reg.map(lambda s: float(mult_map.get(s, 1.0))).astype(float).fillna(1.0)
+                port = port + weights[t] * raw * mseries
+                if leverage_cost > 0:
+                    lev = lev + weights[t] * (leverage_cost / TRADING_DAYS) * (mseries - 1.0).clip(lower=0.0)
+            sc = port - lev
+            exc = sc - rf_d
+            vol = sc.std() * np.sqrt(TRADING_DAYS)
+            ann = exc.mean() * TRADING_DAYS
+            if opt_metric == "Sharpe Ratio":
+                return ann / vol if vol else 0.0
+            if opt_metric == "Sortino Ratio":
+                downside = np.sqrt(np.mean(np.minimum(exc, 0.0) ** 2)) * np.sqrt(TRADING_DAYS)
+                return ann / downside if downside else 0.0
+            if opt_metric == "Calmar Ratio":
+                cp = (1 + sc).cumprod()
+                dd = ((cp - cp.cummax()) / cp.cummax()).min()
+                cg = cp.iloc[-1] ** (TRADING_DAYS / len(sc)) - 1
+                return cg / abs(dd) if dd != 0 else (np.inf if cg > 0 else 0.0)
+            if opt_metric == "CAGR":
+                return (1 + sc).prod() ** (TRADING_DAYS / len(sc)) - 1
+            return 0.0
+
+        train_idx = common_idx[:max(0, cutoff - purge_days - embargo_days)]
+        test_idx = common_idx[cutoff:]
+        if len(train_idx) == 0:
+            return None, None, None, unique_regimes
+        best_val = -np.inf
+        best_combo = None
+        for combo in itertools.product(*([mult_values] * len(unique_regimes))):
+            val = _score(train_idx, combo)
+            if val > best_val:
+                best_val, best_combo = val, combo
+        if best_combo is None:
+            return None, None, None, unique_regimes
+        test_val = _score(test_idx, best_combo) if len(test_idx) else 0.0
+        return list(best_combo), best_val, test_val, unique_regimes
 
     def run_walk_forward(self, data, strategy, param_ranges, indicators,
                          macd_ind_fast, macd_ind_slow, macd_ind_signal,
@@ -377,6 +639,11 @@ class OptimisationRunner:
         self._ind_cache = {}  # Clear cache at start
         regimes = regimes.copy()
         raw_rets = raw_returns.copy()
+        # A regime dated t is known at t's close and scales the next return.
+        # Fill the first shifted value explicitly: reindex fill_value does not
+        # replace NaN introduced by shift(), which otherwise becomes a phantom
+        # extra "state" in the multiplier grid.
+        regimes = regimes.shift(1).fillna('Unknown')
         # timezone stripping and alignment
         if hasattr(raw_rets.index, 'tz') and raw_rets.index.tz is not None:
             raw_rets.index = raw_rets.index.tz_localize(None)
@@ -394,7 +661,10 @@ class OptimisationRunner:
         regimes = regimes.loc[common_idx]
 
         reg_aligned = regimes.reindex(raw_rets.index, fill_value='Unknown')
-        unique_regimes = [r for r in reg_aligned.unique() if r != 'Unknown']
+        unique_regimes = sorted(
+            [r for r in reg_aligned.unique() if pd.notna(r) and r != 'Unknown'],
+            key=lambda s: (0, int(str(s).split()[-1])) if str(s).startswith('State ') else (1, str(s)),
+        )
         if not unique_regimes:
             return None, None, None
 
