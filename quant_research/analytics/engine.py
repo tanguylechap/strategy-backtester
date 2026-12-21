@@ -761,71 +761,29 @@ class AnalyticsEngine:
         smooth_window: int = 1,
         sort_by: str = 'volatility',
     ) -> pd.Series:
+        """Causal walk-forward filtered HMM labels, ordered by volatility.
+
+        Delegates to the shared forward-filter engine used by the live paper
+        trader. No Viterbi or full-sample smoothed state is used.
+        """
         if not config.HMM_AVAILABLE:
             return pd.Series(index=returns.index, data='Unknown', dtype='object')
-
-        logger.info("Running HMM walk-forward (this may take a while)...")
-        logger.info("State ordering: %s", sort_by)
-
-        clean  = returns.dropna()
-        cidx   = clean.index
-        cvals  = clean.values
-        n      = len(cvals)
-
-        result = pd.Series(index=returns.index, data='Unknown', dtype='object')
-
-        def _fit_predict(train_arr, test_arr):
-            if smooth_window > 1:
-                train_smoothed = pd.Series(train_arr).rolling(smooth_window, min_periods=1).mean().values
-                test_smoothed  = pd.Series(test_arr).rolling(smooth_window, min_periods=1).mean().values
-            else:
-                train_smoothed = train_arr
-                test_smoothed  = test_arr
-
-            model = hmm.GaussianHMM(
-                n_components=n_states,
-                covariance_type='diag',
-                n_iter=1000,
-                tol=1e-4,
-                min_covar=1e-4,
-                random_state=random_seed,
+        try:
+            from ..live.regime import RegimeSpec, causal_hmm_walkforward
+            spec = RegimeSpec(
+                benchmark='BACKTEST',
+                n_states=int(n_states),
+                train_window=int(train_window),
+                test_window=int(test_window),
+                smooth_window=int(smooth_window),
+                sort_by=str(sort_by),
+                random_seed=int(random_seed),
             )
-            model.fit(train_smoothed.reshape(-1, 1))
-            hidden = model.predict(test_smoothed.reshape(-1, 1))
-
-            if sort_by == 'mean_return':
-                values = model.means_.flatten()
-            else:
-                values = np.sqrt(model.covars_.flatten())
-
-            order   = np.argsort(values)
-            mapping = {old: f'State {new}' for new, old in enumerate(order)}
-            return [mapping[s] for s in hidden]
-
-        if n < train_window + test_window:
-            logger.warning(
-                "Insufficient data for walk-forward HMM (%d < %d); "
-                "returning Unknown labels without full-sample look-ahead.",
-                n, train_window + test_window)
-            return result
-
-        n_ok = n_fail = 0
-        start = 0
-        while start + train_window < n:
-            t_end = start + train_window
-            p_end = min(t_end + test_window, n)
-            try:
-                labels = _fit_predict(cvals[start:t_end], cvals[t_end:p_end])
-                for idx_date, lbl in zip(cidx[t_end:p_end], labels):
-                    result.loc[idx_date] = lbl
-                n_ok += 1
-            except Exception as e:
-                logger.warning("HMM window [%d:%d] failed: %s", start, t_end, e)
-                n_fail += 1
-            start += test_window
-
-        logger.info("HMM walk-forward: %d windows OK, %d failed.", n_ok, n_fail)
-        return result
+            labels, _ = causal_hmm_walkforward(returns, spec)
+            return labels.reindex(returns.index).fillna('Unknown')
+        except Exception as exc:
+            logger.warning("Causal HMM regime detection failed: %s", exc)
+            return pd.Series(index=returns.index, data='Unknown', dtype='object')
 
 
 class RiskAnalytics:

@@ -57,8 +57,12 @@ def apply_drawdown_kill(returns: pd.Series, threshold: float) -> pd.Series:
 def apply_regime_multipliers(raw_returns: pd.Series,
                               regimes: pd.Series,
                               multipliers: Dict[str, float]) -> pd.Series:
-    """Scale returns by regime multipliers."""
-    regimes_aligned = regimes.reindex(raw_returns.index, fill_value='Unknown')
+    """Scale returns by regime multipliers known at the previous close.
+
+    A regime label dated t is computed from data through t; it therefore
+    scales the return/target exposure for t+1, not t.
+    """
+    regimes_aligned = regimes.reindex(raw_returns.index, fill_value='Unknown').shift(1).fillna('Unknown')
     mult_ser = pd.Series(1.0, index=raw_returns.index)
     for state, mult in multipliers.items():
         mult_ser[regimes_aligned == state] = mult
