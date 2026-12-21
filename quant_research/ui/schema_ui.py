@@ -33,6 +33,8 @@ def build_widget(param: ParamDef, **extra) -> widgets.Widget:
         "description": param.label,
         "layout": layout,
     }
+    if param.description:
+        kwargs["tooltip"] = param.description
 
     if wt in ("Checkbox",):
         w = widgets.Checkbox(
@@ -118,7 +120,7 @@ def build_section(section: SectionDef) -> widgets.Widget:
         return widgets.HTML(f"<{tag}>{section.content}</{tag}>")
     if section.kind == "info":
         return widgets.HTML(
-            f'<div style="padding:6px 0;color:#666;font-size:0.9em">'
+            f'<div class="qrx-help" style="padding:6px 0;">'
             f"{section.content}</div>"
         )
     if section.kind == "html":

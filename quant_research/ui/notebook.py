@@ -35,14 +35,19 @@ class HedgeFundBacktester(WidgetsMixin, CallbacksMixin, ViewsMixin):
         self.optimization_results = None
         self.output = Output()
         self.output.layout = Layout(
-            width='auto', height='900px',
-            overflow='auto', border='1px solid #334155'
+            width='auto', height='300px',
+            overflow='auto', border='none'
         )
+        self.overview_output = Output(layout=Layout(width='100%', overflow='auto'))
+        self.charts_output = Output(layout=Layout(width='100%', overflow='auto'))
+        self.risk_output = Output(layout=Layout(width='100%', overflow='auto'))
+        self.optimisation_output = Output(layout=Layout(width='100%', overflow='auto'))
         self.results_dict = None
         self.current_ticker = None
         self.data_dict = None
         self.raw_data_dict = None
         self.raw_returns = None
+        self.portfolio_returns = None
         self.composite_signal = None
         self.benchmark_regimes = None
         self.regimes_dict = {}
@@ -66,6 +71,7 @@ class HedgeFundBacktester(WidgetsMixin, CallbacksMixin, ViewsMixin):
             'Mean Reversion (BB)',
             'Momentum',
             'MACD Crossover',
+            'Hull Suite',
             'Composite Alpha',
             'Long-Short Portfolio',
             'ML Alpha',
@@ -76,6 +82,11 @@ class HedgeFundBacktester(WidgetsMixin, CallbacksMixin, ViewsMixin):
         self.optimisation_runner = OptimisationRunner()
         self._state_manager = WidgetStateManager()
         self._widgets_built = False
+        self._opt_running = False
+        self._opt_cancel_event = None
+        self._opt_thread = None
+        self._per_ticker_multipliers = None
+        self._last_per_ticker_research = None
 
         # Plugin registry
         self._plugin_registry = None
@@ -90,23 +101,61 @@ class HedgeFundBacktester(WidgetsMixin, CallbacksMixin, ViewsMixin):
             print(f"❌ Widget initialisation failed: {e}")
             traceback.print_exc()
             self.controls = None
+    def _get_live_fund_panel(self):
+        """Build the Live Paper Fund panel lazily so headless imports stay light."""
+        panel = getattr(self, 'live_fund_panel', None)
+        if panel is None:
+            from .live_fund import LiveFundPanel
+            panel = LiveFundPanel(host=self)
+            self.live_fund_panel = panel
+        return panel
+
+    def _build_app_header(self):
+        from .components import pill
+        return widgets.HTML(
+            '<div class="qrx-header">'
+            '<div><div class="qrx-brand-kicker">Quant Research</div>'
+            '<div class="qrx-brand-title">Research Terminal</div>'
+            '<div class="qrx-brand-sub">Backtest, validate, and paper-trade systematic strategies.</div></div>'
+            f'<div class="qrx-header-badges">{pill("FIXED DARK", "accent")}{pill("RESEARCH", "neutral")}{pill("PAPER", "positive")}</div>'
+            '</div>'
+        )
+
     def display_interface(self):
         if not hasattr(self, 'controls') or self.controls is None:
             print("❌ Widgets not initialised.")
             return
+        from .theme import theme_html
+        from .chrome_tabs import ChromeTabs
+        from .help import HelpPanel
         try:
-            display(widgets.GridBox(children=[self.controls, self.output],
-                                    layout=Layout(width='100%', grid_template_columns='540px 1fr', grid_gap='12px')))
-        except Exception:
-            display(VBox([self.controls, self.output]))
+            backtester_view = self._build_backtester_view()
+            live_panel = self._get_live_fund_panel()
+            help_panel = getattr(self, 'help_panel', None) or HelpPanel()
+            self.help_panel = help_panel
+            self._main_tabs = ChromeTabs([
+                ("Backtester", backtester_view),
+                ("Live Paper Fund", live_panel.widget),
+                ("Help & Concepts", help_panel.widget),
+            ])
+            app = VBox(
+                [theme_html(), self._build_app_header(), self._main_tabs.widget],
+                layout=Layout(width='100%', max_width='1600px'),
+            )
+            app.add_class('qrx-app')
+            display(app)
+        except Exception as exc:
+            logger.exception("Could not display terminal interface: %s", exc)
+            try:
+                display(VBox([self.controls, self.output]))
+            except Exception:
+                print("❌ Could not display interface.")
 
     def show(self):
         """Explicitly build and display the UI with header."""
         if not self._widgets_built:
             # Widgets should already be built in __init__
             pass
-        # Display header
-        display(create_header())
-        # Display the interface
+        # Display the full terminal shell and interface
         self.display_interface()
 

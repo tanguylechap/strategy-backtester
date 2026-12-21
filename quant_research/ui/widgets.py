@@ -19,9 +19,11 @@ from ..core import PluginRegistry
 from ..plugins.strategies.legacy_adapter import (
     BuyHoldAdapter, MACrossoverAdapter, RSIAdapter, MeanReversionAdapter,
     MomentumAdapter, MACDAdapter, CompositeAdapter, LongShortAdapter,
-    MLAlphaAdapter, RankingAlphaAdapter,
+    MLAlphaAdapter, RankingAlphaAdapter, HullSuiteAdapter,
 )
 from .schema_ui import plugin_ui
+from .components import empty_state, esc, ticker_chips_html
+from ..config.constants import DEFAULT_MULTI_UNIVERSE_TEXT
 
 
 
@@ -38,7 +40,7 @@ class WidgetsMixin:
             for cls in [BuyHoldAdapter, MACrossoverAdapter, RSIAdapter,
                         MeanReversionAdapter, MomentumAdapter, MACDAdapter,
                         CompositeAdapter, LongShortAdapter,
-                        MLAlphaAdapter, RankingAlphaAdapter]:
+                        MLAlphaAdapter, RankingAlphaAdapter, HullSuiteAdapter]:
                 r.register(cls)
             self._plugin_registry = r
             self.backtest_runner = PluginBacktestRunner(registry=r)
@@ -56,7 +58,7 @@ class WidgetsMixin:
             style={'description_width': '120px'}, layout=Layout(width='300px'))
 
         self.multi_ticker_input = widgets.Textarea(
-            value='AAPL,MSFT,GOOGL,AMZN,META',
+            value=DEFAULT_MULTI_UNIVERSE_TEXT,
             description='Tickers (multi):',
             style={'description_width': '120px'},
             layout=Layout(width='400px', height='80px'))
@@ -109,12 +111,15 @@ class WidgetsMixin:
 
         self.use_market_impact = widgets.Checkbox(
             value=False, description='Enable market impact model',
+            tooltip='Apply a square-root market impact cost based on order size versus average daily volume.',
             style={'description_width': 'initial'}, layout=Layout(width='300px'))
         self.market_impact_coef = widgets.FloatText(
             value=0.1, step=0.01, description='Impact coefficient:',
+            tooltip='Scales the market impact cost. Higher values assume more price impact per unit of ADV.',
             style={'description_width': '130px'}, layout=Layout(width='280px'))
         self.max_adv_fraction = widgets.FloatText(
             value=0.1, step=0.01, description='Max % of ADV:',
+            tooltip='Maximum share of average daily volume allowed per order; orders above this are capped.',
             style={'description_width': '130px'}, layout=Layout(width='280px'))
 
         self.max_return_cap = widgets.FloatSlider(
@@ -133,26 +138,6 @@ class WidgetsMixin:
             options=self.available_strategies,
             value='Buy & Hold', description='Strategy:',
             style={'description_width': '120px'}, layout=Layout(width='350px'))
-
-        # ── Strategy parameters ───────────────────────────────────────
-        self.param1_label = widgets.Label(value='Short MA Period:')
-        self.param2_label = widgets.Label(value='Long MA Period:')
-        self.param3_label = widgets.Label(value='Overbought Level:')
-        self.param3 = widgets.IntSlider(
-            value=70, min=50, max=90, step=1,
-            description='Parameter 3:', continuous_update=False,
-            style={'description_width': '120px'}, layout=Layout(width='380px'))
-        self.param3_box = VBox([self.param3_label, self.param3])
-
-        self.param1 = widgets.IntSlider(
-            value=20, min=1, max=1000, step=1,
-            description='Param 1:', continuous_update=False,
-            style={'description_width': '120px'}, layout=Layout(width='380px'))
-
-        self.param2 = widgets.FloatSlider(
-            value=50.0, min=1.0, max=1000.0, step=1.0,
-            description='Param 2:', continuous_update=False,
-            style={'description_width': '120px'}, layout=Layout(width='380px'))
 
         # ── Indicators ────────────────────────────────────────────────
         self.indicators_select = widgets.SelectMultiple(
@@ -219,7 +204,7 @@ class WidgetsMixin:
         # param1/param2/param3 sliders under the Strategy section).
         self.ind_feature_accordion = widgets.Accordion(
             children=[VBox([widgets.HTML(
-                '<span style="color:#9ca3af;font-size:0.85em;">'
+                '<span style="color:var(--qrx-muted);font-size:0.85em;">'
                 'These params control pre-computed feature columns only. '
                 'Strategy tuning uses the param sliders above.</span>'),
                 self.macd_ind_box, self.bb_ind_box])],
@@ -252,7 +237,7 @@ class WidgetsMixin:
             continuous_update=False,
             style={'description_width': '120px'}, layout=Layout(width='350px'))
         self.trailing_stop_info = widgets.HTML(
-            value='<span style="color:#9ca3af;font-size:0.85em;">'
+            value='<span style="color:var(--qrx-muted);font-size:0.85em;">'
                   'ℹ️ 20% = exit when trade P&L falls 20% from its peak. '
                   'Applied per-position independently of the ML signal.</span>',
             layout=Layout(width='420px'))
@@ -273,7 +258,7 @@ class WidgetsMixin:
             continuous_update=False,
             style={'description_width': '120px'}, layout=Layout(width='350px'))
         self.sizing_info = widgets.HTML(
-            value='<span style="color:#9ca3af;font-size:0.85em;">'
+            value='<span style="color:var(--qrx-muted);font-size:0.85em;">'
                   'ℹ️ Sensitivity=2: a 20% drawdown reduces size by 40%. '
                   'Sensitivity=5: a 20% drawdown reduces size by 100% (flat).</span>',
             layout=Layout(width='420px'))
@@ -312,18 +297,21 @@ class WidgetsMixin:
         self.ml_regime_checkbox = widgets.Checkbox(
             value=True,
             description='Detect regimes (GMM)',
+            tooltip='Split the sample into hidden volatility regimes with a Gaussian mixture model.',
             style={'description_width': 'initial'},
             layout=Layout(width='300px'))
 
         self.ml_n_regimes = widgets.IntSlider(
             value=3, min=2, max=5, step=1,
             description='N regimes:',
+            tooltip='Number of GMM regimes to fit. More regimes fit finer market states but risk overfitting.',
             continuous_update=False,
             style={'description_width': '120px'}, layout=Layout(width='350px'))
 
         self.ml_vol_scale = widgets.Checkbox(
             value=False,
             description='📉 Scale signal by volatility',
+            tooltip='Divide position size by recent volatility so risk stays roughly constant across regimes.',
             style={'description_width': 'initial'},
             layout=Layout(width='300px'))
         self.ml_vol_window = widgets.IntSlider(
@@ -403,7 +391,7 @@ class WidgetsMixin:
             continuous_update=False,
             style={'description_width': '120px'}, layout=Layout(width='350px'))
         self.ml_signal_smoothing_info = widgets.HTML(
-            value='<span style="color:#9ca3af;font-size:0.85em;">'
+            value='<span style="color:var(--qrx-muted);font-size:0.85em;">'
                   'ℹ️ 0 = disabled. EMA smoothing span applied to ML signal before trading.</span>',
             layout=Layout(width='420px'))
 
@@ -416,12 +404,14 @@ class WidgetsMixin:
         self.ml_purge_window = widgets.IntSlider(
             value=10, min=1, max=63, step=1,
             description='Purge window:',
+            tooltip='Purged cross-validation drops training samples whose labels overlap the test window.',
             continuous_update=False,
             style={'description_width': '120px'}, layout=Layout(width='350px'))
 
         self.ml_embargo_window = widgets.IntSlider(
             value=5, min=0, max=31, step=1,
             description='Embargo window:',
+            tooltip='Extra days removed after each test fold to prevent leakage from serial correlation.',
             continuous_update=False,
             style={'description_width': '120px'}, layout=Layout(width='350px'))
 
@@ -436,6 +426,7 @@ class WidgetsMixin:
         self.use_ensemble = widgets.Checkbox(
             value=True,
             description='🤝 Use Hybrid Ensemble (XGB+LGB+RF)',
+            tooltip='Combine XGBoost, LightGBM and Random Forest predictions into one blended signal.',
             style={'description_width': 'initial'},
             layout=Layout(width='350px'))
 
@@ -443,6 +434,7 @@ class WidgetsMixin:
             options=['equal', 'sharpe', 'rank'],
             value='sharpe',
             description='Weighting:',
+            tooltip='How models are blended: equal weights, prior out-of-sample Sharpe, or rank-based weights.',
             style={'description_width': '120px'},
             layout=Layout(width='250px'))
 
@@ -461,6 +453,7 @@ class WidgetsMixin:
         self.ensemble_regime_adapt = widgets.Checkbox(
             value=True,
             description='🌊 Regime-adaptive (VIX-based)',
+            tooltip='Up-weight defensive models when the VIX regime is stressed.',
             style={'description_width': 'initial'},
             layout=Layout(width='350px'))
 
@@ -490,7 +483,7 @@ class WidgetsMixin:
             continuous_update=False,
             style={'description_width': '120px'}, layout=Layout(width='350px'))
         self.max_drawdown_kill_info = widgets.HTML(
-            value='<span style="color:#9ca3af;font-size:0.85em;">'
+            value='<span style="color:var(--qrx-muted);font-size:0.85em;">'
                   'ℹ️ 0 = disabled. Non-zero flattens portfolio when drawdown exceeds threshold.</span>',
             layout=Layout(width='420px'))
 
@@ -652,45 +645,75 @@ class WidgetsMixin:
         # ── Monte Carlo & Regime ──────────────────────────────────────
         self.mc_checkbox = widgets.Checkbox(
             value=False, description='Run Monte Carlo (1 000 sims)',
+            tooltip='Resample daily returns 1,000 times to estimate a confidence band for performance and drawdown.',
             style={'description_width': 'initial'}, layout=Layout(width='300px'))
 
         self.regime_checkbox = widgets.Checkbox(
             value=False, description='Show Market Regime Analysis',
+            tooltip='Classify market states and report performance, exposure and multipliers by regime.',
             style={'description_width': 'initial'}, layout=Layout(width='300px'))
 
         self.regime_method = widgets.Dropdown(
             options=['volatility', 'trend', 'hmm'],
             value='volatility', description='Regime method:',
+            tooltip='Regime model: volatility buckets, trend classification, or a causal walk-forward HMM.',
             style={'description_width': '120px'}, layout=Layout(width='300px'))
+        self.regime_source = widgets.Dropdown(
+            options=[('Shared benchmark (SPY)', 'benchmark'), ('Per-ticker HMM', 'per_ticker')],
+            value='benchmark', description='Regime source:',
+            tooltip='Whether regimes come from the shared benchmark or are fitted separately for each ticker.',
+            style={'description_width': '120px'}, layout=Layout(width='300px'))
+        self.regime_multiplier_scope = widgets.Dropdown(
+            options=[('Shared map', 'shared'), ('Per-ticker maps', 'per_ticker')],
+            value='shared', description='Multiplier scope:',
+            tooltip='Share one regime-to-multiplier map across tickers or fit a separate map per ticker.',
+            style={'description_width': '120px'}, layout=Layout(width='300px'))
+        self.regime_shrinkage = widgets.FloatSlider(
+            value=0.5, min=0.0, max=1.0, step=0.05, description='Ticker shrinkage:',
+            tooltip='Blend per-ticker multipliers toward the shared map; 1.0 uses only the shared map.',
+            continuous_update=False, readout_format='.2f',
+            style={'description_width': '120px'}, layout=Layout(width='300px'))
+
+        def _clear_per_ticker_maps(change=None):
+            self._per_ticker_multipliers = None
+            self._last_per_ticker_research = None
+        self.regime_source.observe(_clear_per_ticker_maps, 'value')
+        self.regime_multiplier_scope.observe(_clear_per_ticker_maps, 'value')
+        self.regime_checkbox.observe(_clear_per_ticker_maps, 'value')
 
         self.hmm_states = widgets.IntSlider(
             value=2, min=2, max=5, step=1,
             description='HMM states:',
+            tooltip='Number of hidden regime states. States are ordered by volatility after each fit.',
             style={'description_width': '120px'}, layout=Layout(width='300px'))
         self.hmm_train = widgets.IntSlider(
             value=504, min=252, max=756, step=21,
             description='Train days:',
+            tooltip='Rolling training window (in trading days) used to fit the causal HMM.',
             style={'description_width': '120px'}, layout=Layout(width='300px'))
         self.hmm_test = widgets.IntSlider(
             value=21, min=5, max=63, step=1,
             description='Test days:',
+            tooltip='Out-of-sample block length between HMM refits.',
             style={'description_width': '120px'}, layout=Layout(width='300px'))
         self.hmm_smooth = widgets.IntSlider(
             value=1, min=1, max=20, step=1,
             description='Smooth window:',
+            tooltip='Rolling median applied to regime labels; values above 1 reduce whipsaw but distort returns.',
             style={'description_width': '120px'}, layout=Layout(width='300px'))
         self.hmm_smooth_warning = widgets.HTML(
-            value='<span style="color:#f59e0b;">⚠️ Smoothing >1 distorts returns – use with caution</span>',
+            value='<span style="color:var(--qrx-warning);">⚠️ Smoothing >1 distorts returns – use with caution</span>',
             layout=Layout(width='420px'))
 
         self.hmm_sort_by = widgets.Dropdown(
             options=['volatility', 'mean_return'],
             value='volatility',
             description='State order:',
+            tooltip='How states are numbered. Use volatility for multipliers; mean_return is visualisation-only.',
             style={'description_width': '120px'},
             layout=Layout(width='300px'))
         self.hmm_sort_info = widgets.HTML(
-            value='<span style="color:#9ca3af;font-size:0.85em;">'
+            value='<span style="color:var(--qrx-muted);font-size:0.85em;">'
                   'ℹ️ Use <b>volatility</b> when applying regime multipliers. '
                   '<b>mean_return</b> is only safe for visualisation — '
                   'labels are unstable across walk-forward windows.</span>',
@@ -727,6 +750,7 @@ class WidgetsMixin:
         self.beta_neutral = widgets.Checkbox(
             value=False,
             description='🎯 Target Beta Neutrality',
+            tooltip='Hedge the portfolio beta to the benchmark so returns are less directional.',
             style={'description_width': 'initial'},
             layout=Layout(width='300px')
         )
@@ -751,6 +775,7 @@ class WidgetsMixin:
 
         self.use_orchestrator = widgets.Checkbox(
             value=False, description='Enable Multi-Strategy Orchestrator',
+            tooltip='Blend several strategies and rebalance them dynamically by recent performance.',
             style={'description_width': 'initial'}, layout=Layout(width='320px'))
         self.orchestrator_strategies = widgets.SelectMultiple(
             options=[s for s in self.available_strategies
@@ -806,26 +831,35 @@ class WidgetsMixin:
 
         self.robustness_btn = widgets.Button(
             description='🔬 Robustness Check', button_style='warning',
+            tooltip='Stress-test the strategy across costs, lookbacks and parameter perturbations.',
             layout=Layout(width='200px', height='38px'))
         self.robustness_btn.on_click(self.robustness_check)
 
         self.risk_btn = widgets.Button(
             description='📊 Risk Attribution', button_style='info',
+            tooltip='Decompose returns by factor exposures and estimate VaR/CVaR.',
             layout=Layout(width='200px', height='38px'))
         self.risk_btn.on_click(self.run_risk_attribution)
         self.validation_btn = widgets.Button(
             description='🧪 Validate Strategy', button_style='info',
+            tooltip='Run purged walk-forward validation with CPCV, PBO and deflated Sharpe checks.',
             layout=Layout(width='200px', height='38px'))
         self.validation_btn.on_click(self.run_validation)
         self.validation_output = widgets.Output()
 
         self.opt_checkbox = widgets.Checkbox(
             value=False, description='Enable Parameter Optimisation',
+            tooltip='Grid-search parameter ranges and rank combinations by the chosen metric.',
             style={'description_width': 'initial'}, layout=Layout(width='300px'))
         self.opt_metric = widgets.Dropdown(
             options=['Sharpe Ratio', 'CAGR', 'Calmar Ratio', 'Sortino Ratio', 'Win Rate'],
             value='Sharpe Ratio', description='Optimise for:',
+            tooltip='Score used to rank parameter combinations. Prefer risk-adjusted metrics over raw return.',
             style={'description_width': '120px'}, layout=Layout(width='300px'))
+        self.opt_apply_regime = widgets.Checkbox(
+            value=False, description='Apply HMM regime overlay when scoring candidates',
+            tooltip='Apply the HMM regime multiplier when scoring each candidate.',
+            style={'description_width': 'initial'}, layout=Layout(width='380px'))
         self.param1_min = widgets.FloatText(value=5, description='P1 min:', layout=Layout(width='130px'))
         self.param1_max = widgets.FloatText(value=50, description='max:', layout=Layout(width='130px'))
         self.param1_step = widgets.FloatText(value=5, description='step:', layout=Layout(width='130px'))
@@ -845,7 +879,7 @@ class WidgetsMixin:
             style={'description_width': 'initial'},
             layout=Layout(width='300px'))
         self.opt_universe_info = widgets.HTML(
-            value='<span style="color:#9ca3af; font-size:0.9em;">ℹ️ Tests each combination across all tickers and scores the equal-weight portfolio</span>',
+            value='<span style="color:var(--qrx-muted); font-size:0.9em;">ℹ️ Tests each combination across all tickers and scores the equal-weight portfolio</span>',
             layout=Layout(width='400px'))
 
         self.opt_ticker_dropdown = widgets.Dropdown(
@@ -857,17 +891,32 @@ class WidgetsMixin:
 
         self.wf_checkbox = widgets.Checkbox(
             value=False, description='Enable Walk-Forward',
+            tooltip='Roll the optimiser through time: fit on past data, then test on unseen data.',
             style={'description_width': 'initial'}, layout=Layout(width='300px'))
         self.wf_train = widgets.IntSlider(
             value=2, min=1, max=5, step=1,
-            description='Train years:', layout=Layout(width='300px'))
+            description='Train years:',
+            tooltip='In-sample length for each walk-forward fold.',
+            layout=Layout(width='300px'))
         self.wf_test = widgets.IntSlider(
             value=6, min=1, max=12, step=1,
-            description='Test months:', layout=Layout(width='300px'))
+            description='Test months:',
+            tooltip='Out-of-sample length for each walk-forward fold.',
+            layout=Layout(width='300px'))
         self.opt_button = widgets.Button(
             description='🔍 Run Optimisation', button_style='info',
             layout=Layout(width='200px', height='38px'))
         self.opt_button.on_click(self.run_optimization)
+        self.opt_progress = widgets.IntProgress(
+            value=0, min=0, max=100, description='Progress:',
+            bar_style='info', style={'description_width': '100px'},
+            layout=Layout(width='400px'))
+        self.opt_progress_label = widgets.HTML(value='')
+        self.opt_cancel_btn = widgets.Button(
+            description='⏹ Stop Optimisation', button_style='danger',
+            layout=Layout(width='200px', height='38px'))
+        self.opt_cancel_btn.on_click(self.cancel_optimization)
+        self.opt_cancel_btn.layout.display = 'none'
 
         def _toggle_opt_widgets(change=None):
             enabled = self.opt_checkbox.value
@@ -928,6 +977,7 @@ class WidgetsMixin:
         opt_box = VBox([
             self.opt_checkbox,
             self.opt_metric,
+            self.opt_apply_regime,
             self.opt_universe_checkbox,
             self.opt_universe_info,
             self.opt_ticker_dropdown,
@@ -938,11 +988,14 @@ class WidgetsMixin:
             self.param3_range_box,
             self.wf_checkbox,
             HBox([self.wf_train, self.wf_test]),
-            self.opt_button,
+            HBox([self.opt_button, self.opt_cancel_btn]),
+            self.opt_progress,
+            self.opt_progress_label,
             self.export_opt_btn,
         ])
+        self.opt_box = opt_box
         accordion = widgets.Accordion(children=[opt_box])
-        accordion.set_title(0, '🔧 Parameter Optimisation')
+        accordion.set_title(0, 'Parameter Optimisation')
         accordion.selected_index = None
         self.optimisation_accordion = accordion
 
@@ -1032,8 +1085,6 @@ class WidgetsMixin:
         self.compare_output = widgets.Output()
 
         self.strategy_select.observe(self.update_parameters, 'value')
-        self.param1.observe(self.adjust_slider_range, 'value')
-        self.param2.observe(self.adjust_slider_range, 'value')
 
         def _toggle_multi(change=None):
             v = self.mode_toggle.value
@@ -1168,77 +1219,242 @@ class WidgetsMixin:
 
         self.update_parameters({'new': self.strategy_select.value})
 
-        self.legacy_params_box = VBox([
-            HBox([VBox([self.param1_label, self.param1])]),
-            HBox([VBox([self.param2_label, self.param2])]),
-            self.param3_box,
-        ])
-        self.controls = VBox([
-            widgets.HTML('<div class="widget-container">'),
-            widgets.HTML('<h3>📈 Data & Dates</h3>'),
+        self.legacy_params_box = VBox([])
+        self.legacy_params_box.layout.display = 'none'
+
+        # ── Dark research workspace shell ─────────────────────────────
+        self.date_preset = widgets.ToggleButtons(
+            options=['1Y', '3Y', '5Y', 'Max'], value='5Y',
+            description='Range:', style={'description_width': '70px'},
+            layout=Layout(width='330px'))
+
+        def _apply_date_preset(change):
+            if change.get('new') == 'Max':
+                start_date = datetime(2000, 1, 1).date()
+            else:
+                years = {'1Y': 1, '3Y': 3, '5Y': 5}.get(change.get('new'), 5)
+                start_date = (datetime.now() - timedelta(days=365 * years)).date()
+            self.start_date.value = start_date
+            self.end_date.value = datetime.now().date()
+        self.date_preset.observe(_apply_date_preset, 'value')
+
+        self.ticker_preview_html = widgets.HTML('')
+        self.setup_summary_html = widgets.HTML('')
+        for w in (self.mode_toggle, self.ticker_input, self.multi_ticker_input,
+                  self.strategy_select, self.capital_input, self.benchmark_ticker_input,
+                  self.start_date, self.end_date):
+            try:
+                w.observe(lambda _change: self._update_setup_summary(), names='value')
+            except Exception:
+                pass
+        self._update_setup_summary()
+
+        # Width tuning for the 430px sidebar
+        self.fetch_run_button.button_style = 'primary'
+        self.fetch_run_button.layout = Layout(width='100%', height='42px')
+        self.fetch_button.button_style = ''
+        self.fetch_button.layout = Layout(width='48%', height='38px')
+        self.run_button.layout = Layout(width='48%', height='38px')
+        for w in (self.start_date, self.end_date, self.capital_input, self.benchmark_ticker_input,
+                  self.commission_input, self.slippage_input, self.leverage_cost_input,
+                  self.rf_rate_input, self.market_impact_coef, self.max_adv_fraction,
+                  self.save_state_btn, self.load_state_btn, self.export_btn, self.export_opt_btn,
+                  self.clear_cache_btn, self.redisplay_btn, self.reapply_ind_btn, self.compare_btn):
+            try:
+                w.layout = Layout(width='100%')
+            except Exception:
+                pass
+        for w in (self.opt_metric_mult, self.mult_grid_input):
+            try:
+                w.layout = Layout(width='100%')
+            except Exception:
+                pass
+
+        self.publish_live_btn = widgets.Button(
+            description='Publish current strategy + HMM overlay to Live Fund',
+            button_style='primary', icon='upload', layout=Layout(width='100%', height='38px'),
+        )
+        self.publish_live_btn.on_click(self.publish_to_live_fund)
+        self.publish_live_output = widgets.Output()
+
+        # Sidebar sections
+        data_section = VBox([
             self.mode_toggle,
             self.ticker_input,
             self.multi_ticker_input,
-            HBox([self.start_date, self.end_date]),
+            self.ticker_preview_html,
+            widgets.HTML('<div class="qrx-divider"></div>'),
+            self.date_preset,
+            self.start_date,
+            self.end_date,
             self.capital_input,
-            self.max_tickers_box,
-
-            widgets.HTML('<hr style="margin:12px 0"><h3>💰 Costs & Rates</h3>'),
-            HBox([self.commission_input, self.slippage_input]),
-            HBox([self.leverage_cost_input, self.rf_rate_input]),
             self.benchmark_ticker_input,
+            widgets.HTML('<div class="qrx-help" style="margin-top:6px;">Data limits</div>'),
+            self.max_tickers_box,
             self.max_return_cap,
-            self.use_market_impact,
-            HBox([self.market_impact_coef, self.max_adv_fraction]),
-
-            widgets.HTML('<hr style="margin:12px 0"><h3>🎯 Strategy</h3>'),
+        ], layout=Layout(width='100%'))
+        strategy_section = VBox([
             self.strategy_select,
+            widgets.HTML('<div class="qrx-divider"></div>'),
+            self.plugin_params_box,
+            self.legacy_params_box,
             self.use_orchestrator,
             self.orchestrator_box,
             self.ls_params_box,
             self.rebalance_freq,
-            self.legacy_params_box,
-
-            # Auto-generated plugin params (populated by _build_plugin_ui)
-            self.plugin_params_box,
-
+        ], layout=Layout(width='100%'))
+        costs_section = VBox([
+            self.commission_input,
+            self.slippage_input,
+            self.leverage_cost_input,
+            self.rf_rate_input,
+            self.use_market_impact,
+            self.market_impact_coef,
+            self.max_adv_fraction,
+        ], layout=Layout(width='100%'))
+        risk_section = VBox([
             self.risk_box,
-
-            widgets.HTML('<h3>📊 Indicators</h3>'),
+            widgets.HTML('<div class="qrx-divider"></div>'),
+            widgets.HTML('<div class="qrx-section-title">Indicators & features</div>'),
             self.indicators_select,
             self.bb_thresh_box,
             self.ind_feature_accordion,
-
-            widgets.HTML('<hr style="margin:12px 0"><h3>🤖 Machine Learning Alpha</h3>'),
+            widgets.HTML('<div class="qrx-divider"></div>'),
+            self.mc_checkbox,
+        ], layout=Layout(width='100%'))
+        ml_section = VBox([
             self.ml_checkbox,
             self.ml_box,
-
-            widgets.HTML('<hr style="margin:12px 0"><h3>🧪 Analysis Options</h3>'),
-            self.mc_checkbox,
+            widgets.HTML('<div class="qrx-divider"></div>'),
             self.regime_checkbox,
             self.regime_method,
+            self.regime_source,
+            self.regime_multiplier_scope,
+            self.regime_shrinkage,
             self.hmm_box,
             self.multiplier_box,
-            HBox([self.opt_metric_mult, self.mult_grid_input]),
-            HBox([self.optimize_mult_btn, self.robustness_btn, self.risk_btn]),
-            self.validation_btn,
-            self.validation_output,
-            self.ticker_view_dropdown,
-            accordion,
-
-            widgets.HTML('<hr style="margin:12px 0">'),
-            HBox([self.fetch_button, self.run_button, self.fetch_run_button]),
-            self.progress,
-            self.status_label,
-            self.last_run_label,
-            HBox([self.save_state_btn, self.load_state_btn]),
-            HBox([self.export_btn, self.clear_cache_btn, self.redisplay_btn,
-                  self.rolling_analytics_btn, self.reapply_ind_btn]),
-            self.rolling_analytics_output,
+            self.opt_metric_mult,
+            self.mult_grid_input,
+            self.optimize_mult_btn,
+            self.robustness_btn,
+            self.risk_btn,
+        ], layout=Layout(width='100%'))
+        optimisation_section = VBox([
+            self.opt_box,
+        ], layout=Layout(width='100%'))
+        session_section = VBox([
+            self.save_state_btn,
+            self.load_state_btn,
+            self.export_btn,
+            self.export_opt_btn,
+            self.clear_cache_btn,
+            self.redisplay_btn,
+            self.reapply_ind_btn,
             self.compare_btn,
             self.compare_output,
-            widgets.HTML('</div>'),
-        ], layout=Layout(width='520px'))
+            widgets.HTML('<div class="qrx-divider"></div>'),
+            widgets.HTML('<div class="qrx-section-title">Publish to Live Fund</div>'),
+            self.publish_live_btn,
+            self.publish_live_output,
+        ], layout=Layout(width='100%'))
+        for section in (data_section, strategy_section, costs_section, risk_section,
+                        ml_section, optimisation_section, session_section):
+            section.add_class('qrx-card')
+
+        self.sidebar_accordion = widgets.Accordion(children=[
+            data_section, strategy_section, costs_section, risk_section,
+            ml_section, optimisation_section, session_section,
+        ])
+        for idx, title in enumerate([
+            'Data & Universe', 'Strategy', 'Costs & Execution', 'Risk & Analysis',
+            'ML & Regime', 'Optimisation', 'Session',
+        ]):
+            self.sidebar_accordion.set_title(idx, title)
+        self.sidebar_accordion.selected_index = 0
+
+        self.controls = VBox([
+            self.setup_summary_html,
+            self.fetch_run_button,
+            HBox([self.fetch_button, self.run_button], layout=Layout(width='100%', justify_content='space-between')),
+            self.progress,
+            self.status_label,
+            self.sidebar_accordion,
+        ], layout=Layout(width='430px'))
+        self.controls.add_class('qrx-sidebar')
+
+    def _preview_tickers(self) -> List[str]:
+        mode = getattr(self, 'mode_toggle').value
+        single = (getattr(self, 'ticker_input').value or '').upper().strip()
+        multi_raw = getattr(self, 'multi_ticker_input').value or ''
+        if mode == 'Single':
+            return [t.strip() for t in single.split(',') if t.strip()]
+        tickers = [t.strip().upper() for t in multi_raw.replace('\n', ',').split(',') if t.strip()]
+        return tickers or ([single] if single else [])
+
+    def _update_setup_summary(self) -> None:
+        if not hasattr(self, 'setup_summary_html'):
+            return
+        try:
+            tickers = self._preview_tickers()
+            dates = f"{self._date_to_str(self.start_date.value)} → {self._date_to_str(self.end_date.value)}"
+            strategy = self.strategy_select.value
+            capital = float(self.capital_input.value or 0)
+            bench = (self.benchmark_ticker_input.value or '').upper()
+            compact = (
+                '<div class="qrx-card" style="margin-bottom:10px;padding:12px 14px;">'
+                '<div class="qrx-card-title">Current setup</div>'
+                f'<div style="font-size:12.5px;line-height:1.65;color:var(--qrx-text-soft);">'
+                f'<b style="color:var(--qrx-text);">{len(tickers)} ticker(s)</b> · {esc(strategy)}<br>'
+                f'<span class="qrx-muted">{esc(dates)} · ${capital:,.0f} · benchmark {esc(bench)}</span>'
+                '</div></div>'
+            )
+            self.setup_summary_html.value = compact
+            if hasattr(self, 'ticker_preview_html'):
+                self.ticker_preview_html.value = ticker_chips_html(tickers, max_show=24)
+        except Exception:
+            self.setup_summary_html.value = ''
+
+    def _build_workspace(self):
+        """Build the right-hand KPI dashboard workspace."""
+        from .chrome_tabs import ChromeTabs
+        with self.overview_output:
+            display(empty_state('No results yet', 'Configure the backtest on the left, then run Fetch & Run.'))
+        with self.charts_output:
+            display(empty_state('Charts will appear here', 'Run a backtest to render the equity curve, drawdown, and diagnostics.'))
+        with self.risk_output:
+            display(empty_state('Risk analysis will appear here', 'Exposure, trades, Monte Carlo, and regime analysis are shown after a run.'))
+        with self.optimisation_output:
+            display(empty_state('No optimisation yet', 'Open Optimisation in the sidebar to search parameters.'))
+        self.result_tabs = ChromeTabs([
+            ('Overview', self.overview_output),
+            ('Charts', self.charts_output),
+            ('Risk & Trades', VBox([self.risk_output, self.rolling_analytics_btn, self.rolling_analytics_output], layout=Layout(width='100%'))),
+            ('Optimisation', self.optimisation_output),
+            ('Validation', VBox([self.validation_btn, self.validation_output], layout=Layout(width='100%'))),
+        ])
+        self.run_log_accordion = widgets.Accordion(children=[self.output])
+        self.run_log_accordion.set_title(0, 'Run log & diagnostics')
+        self.run_log_accordion.selected_index = None
+        header = HBox([
+            widgets.HTML('<div class="qrx-section-title" style="margin:0;">Results workspace</div>'),
+        ], layout=Layout(width='100%', align_items='center'))
+        workspace = VBox([
+            header,
+            HBox([self.ticker_view_dropdown, self.last_run_label], layout=Layout(width='100%', align_items='center')),
+            self.result_tabs.widget,
+            widgets.HTML('<div style="height:8px;"></div>'),
+            self.run_log_accordion,
+        ], layout=Layout(width='100%'))
+        workspace.add_class('qrx-workspace')
+        return workspace
+
+    def _build_backtester_view(self):
+        view = widgets.GridBox(
+            children=[self.controls, self._build_workspace()],
+            layout=Layout(width='100%', grid_template_columns='430px minmax(0, 1fr)', grid_gap='16px'),
+        )
+        view.add_class('qrx-main-grid')
+        return view
 
     # =====================================================================
     #  HELPER METHODS
@@ -1246,7 +1462,8 @@ class WidgetsMixin:
     def _update_optimisation_visibility(self):
         strategy = self.strategy_select.value
         orchestrator_on = self.use_orchestrator.value
-        unsupported = ['ML Alpha', 'Ranking Alpha', 'Long-Short Portfolio', 'Composite Alpha', 'Buy & Hold']
+        unsupported = ['ML Alpha', 'Ranking Alpha', 'Long-Short Portfolio', 'Composite Alpha',
+                       'Buy & Hold', 'Hull Suite']
         if orchestrator_on or strategy in unsupported:
             if hasattr(self, 'optimisation_accordion'):
                 self.optimisation_accordion.layout.display = 'none'
@@ -1282,19 +1499,14 @@ class WidgetsMixin:
     def update_parameters(self, change):
         strategy = (change['new'] if isinstance(change, dict) and 'new' in change else self.strategy_select.value)
         self._apply_opt_range_defaults(strategy)
-        self.param1.disabled = False
-        self.param2.disabled = False
-        self.param1.layout.display = ''
-        self.param2.layout.display = ''
-        self.param1.step = 1.0
-        self.param2.step = 1.0
-        self.param3_box.layout.display = 'none'
+
         self.ls_params_box.layout.display = 'none'
         self.rebalance_freq.layout.display = 'none'
         self.param3_range_box.layout.display = 'none'
         self.macd_ind_box.layout.display = 'none'
         self.bb_ind_box.layout.display = 'none'
         self.bb_thresh_box.layout.display = 'none'
+
         strategy_needs_ml = strategy in ('ML Alpha', 'Ranking Alpha')
         self.ml_checkbox.layout.display = '' if strategy_needs_ml else 'none'
         if strategy_needs_ml and not self.use_orchestrator.value:
@@ -1302,83 +1514,15 @@ class WidgetsMixin:
         else:
             self.ml_box.layout.display = 'none'
 
-        if strategy == 'Buy & Hold':
-            self.param1_label.value = 'Not Used:'
-            self.param2_label.value = 'Not Used:'
-            self.param1.layout.display = 'none'
-            self.param2.layout.display = 'none'
-            self.param1.disabled = True
-            self.param2.disabled = True
-        elif strategy == 'Moving Average Crossover':
-            self.param1_label.value = 'Short MA Period:'
-            self.param2_label.value = 'Long MA Period:'
-            self.param1.min = 1; self.param1.max = 1000; self.param1.value = 20
-            self.param2.min = 1; self.param2.max = 1000; self.param2.value = 50
-        elif strategy == 'RSI Strategy':
-            self.param1_label.value = 'RSI Period:'
-            self.param2_label.value = 'Oversold Level:'
-            self.param3_label.value = 'Overbought Level:'
-            self.param3.description = 'Overbought:'
-            self.param3.min = 50; self.param3.max = 95; self.param3.value = 70
-            self.param1.min = 2; self.param1.max = 100; self.param1.value = 14
-            self.param2.min = 1; self.param2.max = 100; self.param2.value = 30
-            self.param3_box.layout.display = ''
-            self.param3_range_box.layout.display = '' if self.opt_checkbox.value else 'none'
-            self.param3_min.value = 70; self.param3_max.value = 90; self.param3_step.value = 5
-        elif strategy == 'Mean Reversion (BB)':
-            self.param1_label.value = 'BB Period:'
-            self.param2_label.value = 'Std Deviations:'
-            self.param1.min = 5; self.param1.max = 200; self.param1.value = 20
-            self.param2.min = 0.5; self.param2.max = 4.0; self.param2.value = 2.0
-            self.param2.step = 0.5
-        elif strategy == 'Momentum':
-            self.param1_label.value = 'Lookback Period (days):'
-            self.param2_label.value = 'Signal sensitivity (1-20, lower = more trades):'
-            self.param1.min = 1; self.param1.max = 500; self.param1.value = 20
-            self.param2.min = 1; self.param2.max = 20; self.param2.value = 5
-            self.param2.step = 1.0
-        elif strategy == 'MACD Crossover':
-            self.param1_label.value = 'Fast Period:'
-            self.param2_label.value = 'Slow Period:'
-            self.param3_label.value = 'Signal Period:'
-            self.param3.description = 'Signal Period:'
-            self.param3.min = 5; self.param3.max = 15; self.param3.value = 9
-            self.param1.min = 2; self.param1.max = 50; self.param1.value = 12
-            self.param2.min = 5; self.param2.max = 200; self.param2.value = 26
-            self.param3_box.layout.display = ''
-            self.param3_range_box.layout.display = '' if self.opt_checkbox.value else 'none'
-            self.param3_min.value = 5; self.param3_max.value = 15; self.param3_step.value = 1
-        elif strategy == 'Composite Alpha':
-            self.param1_label.value = 'Not Used:'
-            self.param2_label.value = 'Not Used:'
-            self.param1.layout.display = 'none'
-            self.param2.layout.display = 'none'
-            self.param1.disabled = True
-            self.param2.disabled = True
-        elif strategy == 'Long-Short Portfolio':
-            self.param1_label.value = 'Not Used:'
-            self.param2_label.value = 'Not Used:'
-            self.param1.layout.display = 'none'
-            self.param2.layout.display = 'none'
-            self.param1.disabled = True
-            self.param2.disabled = True
+        if strategy == 'Long-Short Portfolio':
             self.ls_params_box.layout.display = ''
             self.rebalance_freq.layout.display = ''
-        elif strategy in ('ML Alpha', 'Ranking Alpha'):
-            self.param1.layout.display = 'none'
-            self.param2.layout.display = 'none'
-            self.param3_box.layout.display = 'none'
-            self.ml_box.layout.display = '' if self.ml_checkbox.value else 'none'
-        else:
-            self.param1_label.value = 'Parameter 1:'
-            self.param2_label.value = 'Parameter 2:'
+        elif strategy in ('RSI Strategy', 'MACD Crossover'):
+            self.param3_range_box.layout.display = '' if self.opt_checkbox.value else 'none'
 
         if self.use_orchestrator.value:
-            self.param1.layout.display = 'none'
-            self.param2.layout.display = 'none'
-            self.param3_box.layout.display = 'none'
-            self.param3_range_box.layout.display = 'none'
             self.ls_params_box.layout.display = 'none'
+            self.param3_range_box.layout.display = 'none'
             self.ml_box.layout.display = 'none'
             self.ml_checkbox.layout.display = 'none'
             self.bb_thresh_box.layout.display = 'none'
@@ -1479,11 +1623,6 @@ class WidgetsMixin:
 
         self.plugin_params_box.children = children
 
-    def adjust_slider_range(self, change):
-        slider = change['owner']
-        if change['new'] >= slider.max:
-            slider.max = max(change['new'] + 50, slider.max * 2)
-
     def _get_ticker_list(self) -> List[str]:
         single = self.ticker_input.value.upper().strip()
         multi_raw = self.multi_ticker_input.value
@@ -1535,37 +1674,20 @@ class WidgetsMixin:
         # Read from auto-UI plugin widgets if available. Global cost/rate
         # controls are authoritative and must not be overwritten by schema
         # defaults (e.g. each adapter's cost_pct=0.001).
-        if self._plugin_widgets:
-            global_keys = {'cost_pct', 'risk_free_rate', 'leverage_cost'}
-            for name, w in self._plugin_widgets.items():
-                if name in global_keys or name.startswith('_'):
-                    continue
-                if hasattr(w, 'value'):
-                    val = w.value
-                    if isinstance(val, (int, float, bool, str)):
-                        params[name] = val
-                    elif isinstance(val, tuple):
-                        params[name] = list(val)
-                    elif val is None:
-                        pass
-                    else:
-                        params[name] = val
-        else:
-            # Legacy fallback: map hardcoded sliders
-            if strategy == 'Moving Average Crossover':
-                params.update({'short_ma': int(self.param1.value), 'long_ma': int(self.param2.value)})
-            elif strategy == 'RSI Strategy':
-                params.update({'rsi_period': int(self.param1.value), 'oversold': int(self.param2.value),
-                               'overbought': int(self.param3.value)})
-            elif strategy == 'MACD Crossover':
-                params.update({'macd_fast': int(self.param1.value), 'macd_slow': int(self.param2.value),
-                               'macd_signal': int(self.param3.value)})
-            elif strategy == 'Mean Reversion (BB)':
-                params.update({'bb_period': int(self.param1.value), 'bb_std': float(self.param2.value),
-                               'bb_lower_thresh': self.bb_lower_thresh.value,
-                               'bb_upper_thresh': self.bb_upper_thresh.value})
-            elif strategy == 'Momentum':
-                params.update({'lookback': int(self.param1.value), 'threshold': float(self.param2.value) / 100.0})
+        global_keys = {'cost_pct', 'risk_free_rate', 'leverage_cost'}
+        for name, w in self._plugin_widgets.items():
+            if name in global_keys or name.startswith('_'):
+                continue
+            if hasattr(w, 'value'):
+                val = w.value
+                if isinstance(val, (int, float, bool, str)):
+                    params[name] = val
+                elif isinstance(val, tuple):
+                    params[name] = list(val)
+                elif val is None:
+                    pass
+                else:
+                    params[name] = val
         return params
 
     def _get_regime_multipliers(self):
