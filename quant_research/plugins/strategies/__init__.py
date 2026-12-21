@@ -9,6 +9,7 @@ from .legacy_adapter import (
     LongShortAdapter,
     MLAlphaAdapter,
     RankingAlphaAdapter,
+    HullSuiteAdapter,
 )
 
 __all__ = [
@@ -22,4 +23,5 @@ __all__ = [
     "LongShortAdapter",
     "MLAlphaAdapter",
     "RankingAlphaAdapter",
+    "HullSuiteAdapter",
 ]

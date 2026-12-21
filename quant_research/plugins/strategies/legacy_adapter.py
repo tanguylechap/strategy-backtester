@@ -294,3 +294,29 @@ class RankingAlphaAdapter(_SingleTickerAdapter):
         ParamDef(name="cost_pct", label="Transaction cost (%)", dtype=float,
                  default=0.001, min=0.0, max=0.1, step=0.0005),
     ]
+
+
+# ──────────────────────────────────────────────────────────────────
+#  11. Hull Suite
+# ──────────────────────────────────────────────────────────────────
+
+@register
+class HullSuiteAdapter(_SingleTickerAdapter):
+    name: str = "Hull Suite"
+    internal_name: str = "hull_suite"
+    description: str = "Hull Moving Average strategy: long on green, short or flat on red."
+    tags: List[str] = ["trend-following", "long-short", "moving-average"]
+    output_signal_type: str = "binary"
+    strategy_type = StrategyType.HULL_SUITE
+
+    params_schema: List[ParamDef] = [
+        ParamDef(name="mode", label="Hull variation", dtype=str,
+                 default="hma", options=["hma", "ehma", "thma"]),
+        ParamDef(name="length", label="Hull length", dtype=int,
+                 default=55, min=2, max=500, step=1),
+        ParamDef(name="length_multiplier", label="Length multiplier", dtype=float,
+                 default=1.0, min=0.1, max=5.0, step=0.05),
+        ParamDef(name="allow_short", label="Allow short selling", dtype=bool, default=True),
+        ParamDef(name="cost_pct", label="Transaction cost (%)", dtype=float,
+                 default=0.001, min=0.0, max=0.1, step=0.0005),
+    ]

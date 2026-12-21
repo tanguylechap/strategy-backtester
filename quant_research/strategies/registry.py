@@ -18,6 +18,7 @@ def _get_strategy_classes():
         LongShortPortfolioStrategy,
         MLAlphaStrategy,
         RankingAlphaStrategy,
+        HullSuiteStrategy,
     )
     from .polymarket_strategies import (
         PolymarketArbStrategy,
@@ -34,6 +35,7 @@ def _get_strategy_classes():
         'LongShortPortfolioStrategy': LongShortPortfolioStrategy,
         'MLAlphaStrategy': MLAlphaStrategy,
         'RankingAlphaStrategy': RankingAlphaStrategy,
+        'HullSuiteStrategy': HullSuiteStrategy,
         'PolymarketArbStrategy': PolymarketArbStrategy,
         'PolymarketMeanRevStrategy': PolymarketMeanRevStrategy,
     }
@@ -62,6 +64,7 @@ class StrategyType(Enum):
     RANKING_ALPHA = ('ranking_alpha', 'Ranking Alpha', 'RankingAlphaStrategy')
     POLYMARKET_ARB = ('polymarket_arb', 'Polymarket Arb', 'PolymarketArbStrategy')
     POLYMARKET_MEANREV = ('polymarket_meanrev', 'Polymarket Mean Rev', 'PolymarketMeanRevStrategy')
+    HULL_SUITE = ('hull_suite', 'Hull Suite', 'HullSuiteStrategy')
     
     def __init__(self, internal: str, display: str, cls_name: str):
         self.internal = internal

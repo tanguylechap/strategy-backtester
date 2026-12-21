@@ -1,0 +1,7 @@
+name: "Hull Suite"
+description: "Hull Moving Average trend strategy: long on green, short (or flat) on red."
+params:
+  mode: "hma"
+  length: 55
+  length_multiplier: 1.0
+  allow_short: true

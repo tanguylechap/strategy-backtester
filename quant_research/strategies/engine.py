@@ -2,7 +2,7 @@
 import logging
 import numpy as np
 import pandas as pd
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from .. import config
 from ..config.constants import TRADING_DAYS
 from ..execution.costs import CostModel
@@ -599,6 +599,115 @@ class MACDCrossoverStrategy(BaseStrategy):
             f'MACDs_{fast}_{slow}_{signal}': macd_signal,
             f'MACDh_{fast}_{slow}_{signal}': macd_hist
         })
+
+
+class HullSuiteStrategy(BaseStrategy):
+    """Hull Suite (Hull Moving Average) long/short trend strategy.
+
+    Mirrors the TradingView "Hull Suite by InSilico" study:
+    green when HULL > HULL[2], red when HULL <= HULL[2]. Long when green,
+    short when red (or flat when shorting is disabled).
+    """
+
+    def run(self, data: pd.DataFrame, capital: float, **params) -> Dict[str, Any]:
+        data = data.copy()
+        mode = str(params.get('mode', 'hma')).strip().lower()
+        length = int(params.get('length', 55))
+        length_multiplier = float(params.get('length_multiplier', 1.0))
+        allow_short = bool(params.get('allow_short', True))
+
+        if mode not in ('hma', 'ehma', 'thma'):
+            logger.error("Hull Suite: unsupported mode '%s' (expected hma, ehma, or thma)", mode)
+            return {}
+        if length < 2:
+            logger.error("Hull Suite: length must be >= 2 (got %d)", length)
+            return {}
+        if not np.isfinite(length_multiplier) or length_multiplier <= 0:
+            logger.error("Hull Suite: length_multiplier must be > 0 (got %s)", length_multiplier)
+            return {}
+
+        effective_length = int(length * length_multiplier)
+        min_length = 6 if mode == 'thma' else 2
+        if effective_length < min_length:
+            logger.error(
+                "Hull Suite: effective length must be >= %d for %s (got %d)",
+                min_length, mode, effective_length,
+            )
+            return {}
+
+        if 'Adj Close' not in data.columns or 'Returns' not in data.columns:
+            logger.error("Hull Suite: data must contain 'Adj Close' and 'Returns' columns")
+            return {}
+
+        source = pd.to_numeric(data['Adj Close'], errors='coerce')
+        hull = self._compute_hull(source, mode, effective_length)
+        if hull is None or hull.notna().sum() == 0:
+            logger.warning(
+                "Hull Suite: not enough data to compute Hull (effective length=%d)",
+                effective_length,
+            )
+            return {}
+
+        hull_lag2 = hull.shift(2)
+        valid = hull.notna() & hull_lag2.notna()
+        green = valid & (hull > hull_lag2)
+
+        data['HULL'] = hull
+        data['HULL_Lag2'] = hull_lag2
+        data['Signal'] = 0
+        data.loc[green, 'Signal'] = 1
+        if allow_short:
+            data.loc[valid & ~green, 'Signal'] = -1
+
+        gross_returns = (data['Signal'].shift(1) * data['Returns']).fillna(0)
+        trades = StrategyEngine._extract_trades(data, capital, params)
+        net_returns = StrategyEngine._apply_trade_costs(gross_returns, trades, data, capital, params)
+        equity_curve = capital * (1 + net_returns).cumprod()
+
+        return {
+            'returns':       net_returns,
+            'gross_returns': gross_returns,
+            'equity_curve':  equity_curve,
+            'trades':        trades,
+            'signals':       data[['Signal', 'HULL', 'HULL_Lag2']],
+        }
+
+    @staticmethod
+    def _wma(series: pd.Series, length: int) -> pd.Series:
+        length = int(length)
+        if length < 1:
+            raise ValueError("WMA length must be >= 1")
+        weights = np.arange(1, length + 1, dtype=float)
+        weights /= weights.sum()
+        return series.rolling(window=length, min_periods=length).apply(
+            lambda window: float(np.dot(window, weights)), raw=True)
+
+    @staticmethod
+    def _ema(series: pd.Series, length: int) -> pd.Series:
+        length = int(length)
+        if length < 1:
+            raise ValueError("EMA length must be >= 1")
+        return series.ewm(span=length, adjust=False).mean()
+
+    @classmethod
+    def _compute_hull(cls, source: pd.Series, mode: str, length: int) -> Optional[pd.Series]:
+        if mode == 'hma':
+            half = length // 2
+            root = int(round(np.sqrt(length)))
+            raw = 2 * cls._wma(source, half) - cls._wma(source, length)
+            return cls._wma(raw, root)
+        if mode == 'ehma':
+            half = length // 2
+            root = int(round(np.sqrt(length)))
+            raw = 2 * cls._ema(source, half) - cls._ema(source, length)
+            return cls._ema(raw, root)
+        if mode == 'thma':
+            thma_len = length // 2
+            inner = (cls._wma(source, thma_len // 3) * 3
+                     - cls._wma(source, thma_len // 2)
+                     - cls._wma(source, thma_len))
+            return cls._wma(inner, thma_len)
+        raise ValueError(f"Unsupported Hull mode: {mode}")
 
 
 class CompositeAlphaStrategy(BaseStrategy):

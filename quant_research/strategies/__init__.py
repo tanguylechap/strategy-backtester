@@ -1,7 +1,7 @@
 from .engine import StrategyEngine, BuyAndHoldStrategy, MACrossoverStrategy, RSIStrategy, \
     MeanReversionStrategy, MomentumStrategy, MACDCrossoverStrategy, \
     CompositeAlphaStrategy, LongShortPortfolioStrategy, MLAlphaStrategy, \
-    RankingAlphaStrategy, RiskManager
+    RankingAlphaStrategy, RiskManager, HullSuiteStrategy
 from .polymarket_strategies import PolymarketArbStrategy, PolymarketMeanRevStrategy
 from .orchestrator import StrategyOrchestrator
 from .base import AssetClass, StrategyCategory, SignalType, PositionType

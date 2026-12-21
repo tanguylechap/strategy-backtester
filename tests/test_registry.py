@@ -4,7 +4,7 @@ import pytest
 
 
 class TestStrategyRegistry:
-    def test_strategies_has_all_12(self):
+    def test_strategies_has_all_13(self):
         from quant_research.strategies.registry import STRATEGIES
         expected_display = [
             'Buy & Hold',
@@ -19,9 +19,10 @@ class TestStrategyRegistry:
             'Ranking Alpha',
             'Polymarket Arb',
             'Polymarket Mean Rev',
+            'Hull Suite',
         ]
         # STRATEGIES maps internal name -> display name
-        assert len(STRATEGIES) == 12
+        assert len(STRATEGIES) == 13
         display_names = list(STRATEGIES.values())
         for d in expected_display:
             assert d in display_names, f"Missing display name: {d}"
@@ -32,7 +33,7 @@ class TestStrategyRegistry:
             BuyAndHoldStrategy, MACrossoverStrategy, RSIStrategy,
             MeanReversionStrategy, MomentumStrategy, MACDCrossoverStrategy,
             CompositeAlphaStrategy, LongShortPortfolioStrategy,
-            MLAlphaStrategy, RankingAlphaStrategy,
+            MLAlphaStrategy, RankingAlphaStrategy, HullSuiteStrategy,
         )
         from quant_research.strategies.polymarket_strategies import (
             PolymarketArbStrategy, PolymarketMeanRevStrategy,
@@ -50,6 +51,7 @@ class TestStrategyRegistry:
             'Ranking Alpha': RankingAlphaStrategy,
             'Polymarket Arb': PolymarketArbStrategy,
             'Polymarket Mean Rev': PolymarketMeanRevStrategy,
+            'Hull Suite': HullSuiteStrategy,
         }
         for display_name, expected_class in mapping.items():
             instance = get_strategy_instance(display_name)
@@ -66,12 +68,13 @@ class TestStrategyRegistry:
     def test_get_all_strategy_displays(self):
         from quant_research.strategies.registry import get_all_strategy_displays
         displays = get_all_strategy_displays()
-        assert len(displays) == 12
+        assert len(displays) == 13
         assert 'Buy & Hold' in displays
         assert 'Long-Short Portfolio' in displays
         assert 'Ranking Alpha' in displays
         assert 'Polymarket Arb' in displays
         assert 'Polymarket Mean Rev' in displays
+        assert 'Hull Suite' in displays
 
     def test_strategy_type_enum_from_display(self):
         from quant_research.strategies.registry import StrategyType
