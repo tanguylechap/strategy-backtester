@@ -36,6 +36,7 @@ jobs:
           assert any(n.endswith('config/strategies/rsi_strategy.yaml') for n in names), names
           assert any(n.endswith('config/live_strategies.yaml') for n in names), names
           assert any(n.endswith('config/strategies/hull_suite.yaml') for n in names), names
+          assert any(n.endswith('LICENSE') for n in names), names
           print('wheel package data OK')
           PY
       - name: Test
