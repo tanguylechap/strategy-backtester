@@ -4,8 +4,8 @@ Real-data integration test for multi-ticker and Long-Short backtesting.
 Uses seeded random data for deterministic signals/regimes and real prices from yfinance.
 
 Usage:
-    conda run -n quant python scripts/test_multi_ticker_real.py
-    conda run -n quant python scripts/test_multi_ticker_real.py --tickers SPY,QQQ,AAPL --period 3y
+    python scripts/test_multi_ticker_real.py
+    python scripts/test_multi_ticker_real.py --tickers SPY,QQQ,AAPL --period 3y
 """
 import argparse
 import sys

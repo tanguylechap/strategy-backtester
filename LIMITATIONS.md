@@ -31,8 +31,13 @@ hedge-fund execution system.
 - Historical market selection/volume filtering is not fully point-in-time (lifetime volume; unresolved-market selection).
 - Orderbook spread/slippage/queue execution is not simulated; stress tests are simplified.
 
+## Live paper trading (Alpaca)
+- `quant_research/live/` is a paper-trading integration only: the credential loader rejects any host other than Alpaca's paper endpoint.
+- It uses delayed market data and minute bars, rebalances with simple market orders and is a dry run by default (`--submit` is required to send paper orders).
+- Order-book queues, partial fills, latency and exchange microstructure are not simulated; this is not a low-latency execution system.
+- Credentials are read from the environment or `~/.config/quant_research/alpaca_paper.env` and are never stored in the repository.
+
 ## Future work (not implemented)
 - PodLedger/Kill-revive, fee/HWM/flow accounting, hierarchical NAV/attribution.
-- Live/paper broker integration.
 - TimeGAN/diffusion synthetic stress testing (only GARCH prototype exists).
 - Multi-asset provider adapters (crypto, futures, options, FRED, EDGAR, etc.).
