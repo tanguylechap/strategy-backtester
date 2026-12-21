@@ -693,25 +693,26 @@ class AnalyticsEngine:
         X = factors.loc[common_idx].values
 
         try:
-            if config.STATSMODELS_AVAILABLE:
-                X_const = sm.add_constant(X)
-                model   = sm.OLS(y, X_const).fit()
-                alpha   = float(model.params[0]) * TRADING_DAYS
-                betas   = {col: float(model.params[i + 1])
-                           for i, col in enumerate(factors.columns)}
-                if hasattr(model.pvalues, 'to_dict'):
-                    pvals = model.pvalues.to_dict()
-                else:
-                    pvals = {col: float(model.pvalues[i + 1]) for i, col in enumerate(factors.columns)}
-                return {
-                    'alpha_factor':    alpha,
-                    'betas':           betas,
-                    'r_squared_factor': float(model.rsquared),
-                    'adj_r_squared':   float(model.rsquared_adj),
-                    'p_values':        pvals,
-                }
+            if not config.STATSMODELS_AVAILABLE:
+                raise ImportError("statsmodels is not installed")
+            X_const = sm.add_constant(X)
+            model   = sm.OLS(y, X_const).fit()
+            alpha   = float(model.params[0]) * TRADING_DAYS
+            betas   = {col: float(model.params[i + 1])
+                       for i, col in enumerate(factors.columns)}
+            if hasattr(model.pvalues, 'to_dict'):
+                pvals = model.pvalues.to_dict()
+            else:
+                pvals = {col: float(model.pvalues[i + 1]) for i, col in enumerate(factors.columns)}
+            return {
+                'alpha_factor':    alpha,
+                'betas':           betas,
+                'r_squared_factor': float(model.rsquared),
+                'adj_r_squared':   float(model.rsquared_adj),
+                'p_values':        pvals,
+            }
         except Exception:
-            logger.warning("statsmodels OLS failed – using NumPy fallback for factor exposure.")
+            logger.warning("statsmodels OLS unavailable or failed – using NumPy fallback for factor exposure.")
             X_const = np.column_stack([np.ones(len(X)), X])
             try:
                 beta_vec, _, _, _ = np.linalg.lstsq(X_const, y, rcond=None)
